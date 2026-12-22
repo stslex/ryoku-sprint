@@ -28,7 +28,7 @@ ShellRoot {
                 return {id: "MOB-" + id, title, group, status, url:"https://example.org/" + id};
             }
             const now = Math.floor(Date.now()/1000);
-            snapshot = {
+            const sample = { configured:true, done:4, remaining:6, live:2,
                 jira: {synced:now, names:["Mobile · Sprint 42"], url:"https://example.org/", rows:[
                     issue(804, "Добавить быстрый поиск по проектам", "active", "Development"),
                     issue(812, "Сохранять позицию прокрутки", "active", "Development"),
@@ -48,11 +48,20 @@ ShellRoot {
                     branch:"feature/MOB-813-dark",target:"main",tasks:0,comments:1,approved:2,reviewers:2,url:"https://example.org/pr128"}
                 ]}
             };
-            feed = {offline:[],rows:[
+            sample.feed = {offline:[],rows:[
                 {identity:"a",name:"Codex",keys:["MOB-804"],state:"active",live:true,branch:"feature/MOB-804-search",project:"mobile"},
                 {identity:"b",name:"Agent Routes",keys:["MOB-829"],state:"waitingOnApproval",live:true,branch:"build/MOB-829",project:"mobile"},
                 {identity:"c",name:"Codex",keys:["MOB-855"],state:"idle",live:false,branch:"feature/MOB-855-reminders",project:"calendar"}
             ]};
+            sample.jira.rows[0].workers = [0];
+            sample.jira.rows[2].workers = [1];
+            sample.jira.rows[3].prs = [1];
+            sample.jira.rows[4].prs = [0];
+            sample.bitbucket.rows[0].issues = [4];
+            sample.bitbucket.rows[0].ci = {url:"https://example.org/job/demo/1", status:"Ошибка", failed:true};
+            sample.bitbucket.rows[1].issues = [3];
+            sample.jenkins = {synced:now, url:"https://example.org/ci"};
+            snapshot = sample;
         }
     }
     Window {
@@ -99,9 +108,10 @@ ShellRoot {
                     if (step === 2) panel.tab = 2;
                     if (step === 3) { panel.tab = 0; panel.expanded = data.issues[3].url; }
                     if (step === 4) {
-                        data.snapshot = { jira: { error:"Нет связи" }, bitbucket: { error:"Нет связи" } };
+                        data.snapshot = { configured:true, jira: { error:"Нет связи" }, bitbucket: { error:"Нет связи" } };
                     }
-                    if (step++ === 5) Qt.quit();
+                    if (step === 5) { data.snapshot = {}; }
+                    if (step++ === 6) Qt.quit();
                     else start();
                 });
             }

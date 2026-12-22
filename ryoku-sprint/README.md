@@ -1,17 +1,22 @@
 # Sprint
 
-Click the checklist for your sprint, pull requests and agents. The refresh icon
-fetches the two dashboards again. Open links explicitly with the arrow.
+Нажмите на индикатор, затем «Настроить подключения». Адреса Jira, Bitbucket
+и Jenkins вводятся в отдельном окне Sprint. Для повторного входа и удаления
+подключений откройте шестерёнку. Нажатие на строку показывает подробности.
+Стрелки открывают ссылки через xdg-open в обычном браузере.
 
-Install with the parent repository's install.py. It adds the two HTTPS hosts to
-the local manifest and writes nonsecret endpoint, CA and repository settings to
-bin/profile.json in the installation package. Do not publish that local copy.
+Установите CLI и плагин вместе через install.sh из родительского проекта.
+Панель запускает ~/.local/bin/sprintctl watch и читает JSON из его stdout.
+Сам QML не делает сетевых запросов и не хранит снимки. В настройках Ryoku
+сохраняются только период обновления и видимость агентов.
 
-The service runs Python 3, Git worktree list, Agent Routes bar and xdg-open.
-It reads the Jira and Bitbucket env files under ~/.config/mcp-atlassian at
-request time, uses the configured CA, and performs authenticated GETs only.
-A private snapshot under ~/.cache/ryoku/plugins/ryoku-sprint holds issue and PR
-details for offline use. The optional agent view reads loaded Codex thread
-metadata over the local app-server socket using the Atlassian Python environment
-and the Agent Routes display feed. It never requests turns or writes agent data.
-No privileged commands, remote changes or background notifications.
+Отдельный sprintctl обращается по HTTPS к настроенным пользователем Jira
+и Bitbucket Server/Data Center, Jenkins и страницам входа через WebKit.
+Он получает собственные задачи, PR и привязанные сборки через REST GET.
+Адреса и пути хранятся в системной связке ключей. Профили WebKit находятся
+в $XDG_DATA_HOME/sprintctl/profiles и могут содержать cookies и кеш сайтов.
+Каталог приватный, не публикуйте его. Сохранение входа зависит от сервера.
+
+По запросу панели CLI читает список worktree через Git, метаданные загруженных
+потоков Codex через локальный сокет и вывод agent-routes bar --details.
+Опрос агентов можно отключить. Привилегированные команды не используются.

@@ -2,6 +2,7 @@
 *.log
 *.tmp
 
-__pycache__/
-*.pyc
 profile.json
+
+/target/
+/result

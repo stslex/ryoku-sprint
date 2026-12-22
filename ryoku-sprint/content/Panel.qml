@@ -14,6 +14,8 @@ Item {
     readonly property var service: pluginApi?.mainInstance
     readonly property var jira: service?.jira || ({})
     readonly property var bb: service?.bitbucket || ({})
+    readonly property var ci: service?.jenkins || ({})
+    readonly property bool ready: !!service?.configured
     readonly property var issues: service?.issues || []
     readonly property var prs: service?.pulls || []
     readonly property var agents: service?.agents || []
@@ -32,11 +34,12 @@ Item {
     }
     readonly property string warning: {
         const messages = [];
-        for (const [name, source] of [["Jira", jira], ["Bitbucket", bb]]) {
+        for (const [name, source] of [["Jira", jira], ["Bitbucket", bb], ["Jenkins", ci]]) {
             if (source.error) messages.push(name + " · " + source.error
                 + (source.synced ? " · данные на " + service.timeOf(source.synced) : ""));
         }
-        if (service?.failed) messages.push("Сбой обновления");
+        if (service?.snapshot.error) messages.push(service.snapshot.error);
+        if (service?.failed) messages.push("Не удалось запустить sprintctl");
         if (tab === 2 && service?.feed.offline.length)
             messages.push("Нет связи · " + service.feed.offline.join(", "));
         return messages.join("\n");
@@ -54,6 +57,10 @@ Item {
     }
     function open(url) {
         service?.open(url);
+        pluginApi?.closePanel();
+    }
+    function setup() {
+        service?.setup();
         pluginApi?.closePanel();
     }
     onServiceChanged: if (!service?.showAgents && tab === 2) tab = 0
@@ -116,15 +123,32 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Mono {
-                anchors.right: refresh.left
+                anchors.right: settings.left
                 anchors.rightMargin: 8 * root.s
                 anchors.verticalCenter: parent.verticalCenter
                 font.letterSpacing: 1.1 * root.s
                 text: {
                     if (root.service?.refreshing) return "ОБНОВЛЕНИЕ";
                     if (root.service?.stale) return "НЕТ СВЕЖИХ ДАННЫХ";
-                    const at = Math.min(root.jira.synced || 0, root.bb.synced || 0);
+                    const times = [root.jira.synced, root.bb.synced, root.ci.synced].filter(Boolean);
+                    const at = times.length && Math.min(...times);
                     return at ? "SYNC " + root.service.timeOf(at) : "";
+                }
+            }
+            Icon {
+                id: settings
+                anchors.right: refresh.left
+                anchors.rightMargin: 14 * root.s
+                anchors.verticalCenter: parent.verticalCenter
+                text: "settings"
+                color: setupHit.containsMouse ? Theme.accent : Theme.dim
+                MouseArea {
+                    id: setupHit
+                    anchors.fill: parent
+                    anchors.margins: -5 * root.s
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.setup()
                 }
             }
             Icon {
@@ -158,7 +182,7 @@ Item {
                 anchors.left: parent.left
                 anchors.right: progress.left
                 anchors.rightMargin: 10 * root.s
-                text: root.jira.names?.join(" · ") || "Мой спринт"
+                text: root.ready ? root.jira.names?.join(" · ") || "Мой спринт" : "Подключите сервисы"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Theme.bright
@@ -194,7 +218,41 @@ Item {
             wrapMode: Text.Wrap
             color: Theme.accent
         }
+        Text {
+            visible: !root.ready
+            width: parent.width
+            text: "Задачи из Jira, ваши PR в Bitbucket и сборки Jenkins. Укажите адреса и войдите в каждый сервис в окне Sprint."
+            color: Theme.dim
+            font.family: Theme.font
+            font.pixelSize: 13 * root.s
+            wrapMode: Text.Wrap
+            lineHeight: 1.24
+        }
+        Rectangle {
+            visible: !root.ready
+            width: parent.width
+            height: 36 * root.s
+            radius: 5 * root.s
+            color: connectHit.containsMouse ? Theme.sheen : Theme.threadBg
+            border.color: Theme.border
+            Mono {
+                anchors.centerIn: parent
+                text: "НАСТРОИТЬ ПОДКЛЮЧЕНИЯ  ↗"
+                font.letterSpacing: 1.2 * root.s
+                font.weight: Font.DemiBold
+                font.pixelSize: 11 * root.s
+                color: Theme.accent
+            }
+            MouseArea {
+                id: connectHit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.setup()
+            }
+        }
         Item {
+            visible: root.ready
             width: parent.width
             height: 30 * root.s
             Line { anchors.bottom: parent.bottom }
@@ -242,12 +300,12 @@ Item {
             }
         }
         Text {
-            visible: !root.sections.length
+            visible: root.ready && !root.sections.length
             width: parent.width
             text: {
                 if (root.tab === 2) return "Нет агентов, связанных с рабочими задачами.";
                 const synced = root.tab === 0 ? root.jira.synced : root.bb.synced;
-                if (!synced) return root.service?.refreshing ? "Загрузка…" : "Данные недоступны.";
+                if (!synced) return root.service?.refreshing ? "Загрузка…" : "Проверьте подключение в настройках Sprint.";
                 return root.tab === 0 ? "В открытых спринтах нет задач на вас." : "Нет открытых PR.";
             }
             wrapMode: Text.Wrap
@@ -316,12 +374,14 @@ Item {
                 }
             }
         }
-        Line {}
+        Line { visible: root.ready }
         Row {
+            visible: root.ready
             width: parent.width
             spacing: 16 * root.s
             Link { text: "JIRA ↗"; url: root.jira.url || "" }
             Link { text: "BITBUCKET ↗"; url: root.bb.url || "" }
+            Link { text: "JENKINS ↗"; url: root.ci.url || "" }
         }
     }
 
@@ -333,9 +393,8 @@ Item {
         readonly property bool pr: !!dataRow.repo
         readonly property bool agent: !task && !pr
         readonly property bool expanded: identity === root.expanded
-        readonly property var linkedPrs: task ? root.prs.filter(p => p.keys.includes(dataRow.id)) : []
-        readonly property var workers: agent ? [] : root.agents.filter(a => a.keys.some(
-            key => task ? key === dataRow.id : dataRow.keys.includes(key)))
+        readonly property var linkedPrs: (dataRow.prs || []).map(i => root.prs[i]).filter(Boolean)
+        readonly property var workers: (dataRow.workers || []).map(i => root.agents[i]).filter(Boolean)
         readonly property bool prominent: task ? (dataRow.group === "active" || dataRow.group === "blocked")
                                               : pr ? !!dataRow.attention : !!dataRow.live
         height: header.height + more.height
@@ -344,6 +403,7 @@ Item {
             const parts = [dataRow.status];
             if (pr) {
                 parts.push("✓ " + dataRow.approved + "/" + dataRow.reviewers);
+                if (dataRow.ci) parts.push("CI · " + dataRow.ci.status);
                 if (dataRow.tasks) parts.push("Открыто замечаний " + dataRow.tasks);
             } else {
                 for (const p of linkedPrs) parts.push("PR " + p.id + " · " + p.status);
@@ -465,13 +525,18 @@ Item {
                 }
             }
             Repeater {
-                model: entry.task ? [] : root.issues.filter(i => entry.dataRow.keys.includes(i.id))
+                model: (entry.dataRow.issues || []).map(i => root.issues[i]).filter(Boolean)
                 delegate: Link {
                     required property var modelData
                     width: more.width
                     text: modelData.id + " ↗  ·  " + modelData.title
                     url: modelData.url
                 }
+            }
+            Link {
+                text: "JENKINS ↗  ·  " + (entry.dataRow.ci?.status || "")
+                url: entry.dataRow.ci?.url || ""
+                color: entry.dataRow.ci?.failed ? Theme.accent : Theme.dim
             }
             Link {
                 text: entry.task ? "ОТКРЫТЬ В JIRA ↗" : "ОТКРЫТЬ В BITBUCKET ↗"

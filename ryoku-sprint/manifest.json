@@ -1,7 +1,7 @@
 {
   "id": "ryoku-sprint",
   "name": "Sprint",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "stslex <stslex@users.noreply.github.com>",
   "description": "My open sprint issues, pull request reviews and branch-linked agent activity.",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "panel": "content/Panel.qml"
   },
   "panel": {"width": 432},
-  "files": ["bin/sprint.py", "bin/agents.py", "assets/preview-widget.png"],
+  "files": ["assets/preview-widget.png"],
   "capabilities": {"densities": ["glyph","full"], "network": []},
   "defaults": {
     "host": "topbarGlyph",
@@ -21,7 +21,7 @@
     "label": "Sprint",
     "icon": "checklist"
   },
-  "dependencies": {"commands": ["python3", "git", "agent-routes", "xdg-open"]},
+  "dependencies": {"commands": ["sprintctl", "xdg-open"]},
   "metadata": {
     "settings": [
       {"key":"refreshMinutes","type":"int","label":"Обновлять каждые N минут","group":"Данные","default":3,"min":1,"max":30},

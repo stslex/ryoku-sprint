@@ -11,25 +11,36 @@ Item {
     readonly property bool showAgents: pluginApi?.pluginSettings?.showAgents ?? true
     readonly property int minutes: Math.max(1, Math.min(30, pluginApi?.pluginSettings?.refreshMinutes ?? 3))
     property var snapshot: ({})
-    property var feed: ({ rows: [], offline: [] })
     property bool failed: false
+    property bool pendingSetup: false
+    readonly property bool configured: !!snapshot.configured
     readonly property var jira: snapshot.jira || ({})
     readonly property var bitbucket: snapshot.bitbucket || ({})
+    readonly property var jenkins: snapshot.jenkins || ({})
+    readonly property var feed: snapshot.feed || ({ rows: [], offline: [] })
     readonly property var issues: jira.rows || []
     readonly property var pulls: bitbucket.rows || []
     readonly property var agents: showAgents ? feed.rows : []
-    readonly property int live: agents.filter(a => a.live).length
-    readonly property int done: issues.filter(i => i.group === "done").length
-    readonly property int remaining: issues.length - done
-    readonly property bool stale: failed || !!jira.error || !!bitbucket.error
-    readonly property bool refreshing: sync.running
+    readonly property int live: showAgents ? snapshot.live || 0 : 0
+    readonly property int done: snapshot.done || 0
+    readonly property int remaining: snapshot.remaining || 0
+    readonly property bool stale: failed || !!snapshot.error || !!jira.error || !!bitbucket.error || !!jenkins.error
+    readonly property bool refreshing: !!snapshot.refreshing
 
-    function refresh() {
+    function start() {
         if (directory && !sync.running) sync.running = true;
+    }
+    function setup() {
+        if (sync.running) sync.write("setup\n");
+        else { pendingSetup = true; start(); }
+    }
+    function refresh() {
+        if (sync.running) sync.write("refresh\n");
+        else start();
         poll();
     }
     function poll() {
-        if (directory && showAgents && !local.running) local.running = true;
+        if (configured && showAgents && sync.running) sync.write("agents\n");
     }
     function open(url) {
         if (url && url.startsWith("https://"))
@@ -40,8 +51,11 @@ Item {
         const today = new Date().toDateString() === d.toDateString();
         return Qt.formatDateTime(d, today ? "HH:mm" : "dd.MM HH:mm");
     }
-    onDirectoryChanged: if (directory) Qt.callLater(refresh)
-    onShowAgentsChanged: if (showAgents) poll()
+    onDirectoryChanged: if (directory) Qt.callLater(start)
+    onShowAgentsChanged: {
+        if (showAgents) poll();
+        else if (sync.running) sync.write("hide-agents\n");
+    }
 
     Timer {
         interval: root.minutes * 60000
@@ -51,38 +65,35 @@ Item {
     }
     Timer {
         interval: 30000
-        running: !!root.directory && root.showAgents
+        running: !!root.directory && root.configured && root.showAgents
         repeat: true
         onTriggered: root.poll()
     }
     Process {
         id: sync
-        command: ["python3", "-B", root.directory + "/bin/sprint.py"]
-        stdout: StdioCollector {
-            onStreamFinished: {
+        command: [Quickshell.env("HOME") + "/.local/bin/sprintctl", "watch"]
+        stdinEnabled: true
+        onStarted: {
+            if (root.pendingSetup) sync.write("setup\n");
+            root.pendingSetup = false;
+        }
+        stdout: SplitParser {
+            onRead: line => {
                 try {
-                    const value = JSON.parse(text);
-                    if (!value.jira || !value.bitbucket) throw Error();
+                    const value = JSON.parse(line);
+                    if (!value.jira || !value.bitbucket || !value.feed) throw Error();
+                    const changed = root.snapshot.generation !== value.generation;
                     root.snapshot = value;
                     root.failed = false;
+                    if (changed) root.poll();
                 } catch (_) {
                     root.failed = true;
                 }
             }
         }
-        onExited: code => { if (code !== 0) root.failed = true; }
-    }
-    Process {
-        id: local
-        command: ["python3", "-B", root.directory + "/bin/agents.py"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    root.feed = JSON.parse(text);
-                } catch (_) {
-                    root.feed = { rows: [], offline: ["Агенты"] };
-                }
-            }
+        onExited: {
+            root.snapshot = {};
+            root.failed = true;
         }
     }
 }

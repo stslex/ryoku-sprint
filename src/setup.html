@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Sprint</title>
+<style>
+:root{color-scheme:light dark;--paper:#171918;--ink:#f4f3ec;--muted:#babeb9;--line:#393d3a;--accent:#bee4bb;--wash:#212422}
+@media(prefers-color-scheme:light){:root{--paper:#f8f8f5;--ink:#222724;--line:#c9cfca;--muted:#515952;--accent:#275b41;--wash:#fff}}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font:14px Geologica,system-ui,sans-serif;margin:0 auto;padding:29px 32px;max-width:680px}
+header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header,small,.link{font:600 11px "JetBrains Mono",monospace;text-transform:uppercase;letter-spacing:1.55px;color:var(--muted)}
+mark{display:inline-block;width:7px;height:7px;margin-right:8px;background:var(--accent)}
+h1{font:500 30px Fraunces,serif;margin:20px 0 6px}
+p{line-height:1.5;color:var(--muted);margin:0 0 20px}
+label{display:block;font-weight:600;margin-bottom:7px}
+section{padding:14px 0;border-top:1px solid var(--line)}
+input,textarea{width:100%;border:1px solid var(--line);border-radius:5px;font:13px "JetBrains Mono",monospace;color:var(--ink);background:var(--wash);padding:10px 11px}
+input:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+textarea{margin-top:10px;resize:vertical;min-height:60px}
+button{color:inherit;background:transparent;border:none;cursor:pointer;font:inherit;white-space:nowrap;padding:9px}
+button:hover{opacity:.75}
+.link{font-size:10px;color:var(--accent);letter-spacing:1px}
+details{margin:8px 0 16px}summary{cursor:pointer;color:var(--muted)}
+footer{border-top:1px solid var(--line);padding-top:16px}
+#save{background:var(--accent);color:var(--paper);font-weight:600;border-radius:5px;padding:12px 18px}
+#forget{font-size:12px;padding-left:0;color:var(--muted)}
+#msg{color:var(--ink);margin:12px 0;font-size:13px}
+#confirm{border:1px solid var(--line);padding:14px}
+</style></head>
+<body>
+<header><span><mark></mark>Sprint</span><small>Подключения</small></header>
+<h1>Рабочие сервисы</h1>
+<p>Укажите адреса нужных сервисов. Вход откроется на сайте каждого из них. Пароли и ключи API здесь не нужны.</p>
+<main id="fields"></main>
+<details><summary>Папки проектов для агентов</summary>
+<textarea id="roots" spellcheck="false" placeholder="По одному пути в строке, например ~/Projects/app"></textarea></details>
+<p id="msg" role="status"></p>
+<footer><button id="forget">Забыть подключения</button><button id="save">Сохранить и войти →</button></footer>
+<div id="confirm" hidden>Удалить настройки и данные входа Sprint на этом устройстве?
+<div class="row"><button id="cancel">Отмена</button><button id="erase">Забыть всё</button></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const send=(action,extra={})=>window.ipc.postMessage(JSON.stringify({action,...extra}));
+const names={jira:"Jira",bitbucket:"Bitbucket",jenkins:"Jenkins"};
+function save(service){
+  const profile={roots:$("roots").value.split("\n").map(v=>v.trim()).filter(Boolean)};
+  for(const key in names) profile[key]=$(key).value.trim();
+  if(service && !profile[service]) { $(service).focus(); return; }
+  send("save",{profile,service});
+}
+for(const [id,title] of Object.entries(names)){
+  const section=document.createElement("section");
+  section.innerHTML='<label for="'+id+'">'+title+'</label><div class="row"><input type="url" autocomplete="off" spellcheck="false" placeholder="https://" id="'+id+'"><button class="link">Войти ↗</button></div>';
+  section.querySelector("button").onclick=()=>save(id);
+  $("fields").appendChild(section);
+}
+function display(profile){
+  for(const key in names) $(key).value=profile[key]||"";
+  $("roots").value=(profile.roots||[]).join("\n");
+  $("forget").hidden=!Object.values(names).length || !Object.keys(names).some(k=>profile[k]);
+}
+function message(text){$("msg").textContent=text;}
+$("forget").onclick=()=>{$("confirm").hidden=false;$("confirm").scrollIntoView();};
+$("cancel").onclick=()=>{$("confirm").hidden=true;};
+$("erase").onclick=()=>{send("forget");$("confirm").hidden=true;};
+$("save").onclick=()=>save("");
+send("ready");
+</script></body></html>
