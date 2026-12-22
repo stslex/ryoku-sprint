@@ -16,5 +16,9 @@ fi
 # The out-link retains the complete WebKit/GTK closure across Nix GC.
 nix-build ./default.nix --out-link "$lib/current" "$@"
 ln -sfn "$lib/current/bin/sprintctl" "$bin/sprintctl"
+# The Ryoku CLI requires removing the previous receipt before reinstalling.
+if ryoku plugin list --json | jq -e 'any(.[]; .id == "ryoku-sprint")' >/dev/null; then
+    ryoku plugin remove ryoku-sprint
+fi
 PATH="$bin:$PATH" ryoku plugin add "$PWD/ryoku-sprint" --bar --yes
 printf '%s\n' 'Sprint установлен. Откройте виджет и нажмите «Настроить подключения».'

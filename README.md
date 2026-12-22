@@ -55,7 +55,7 @@
 
 ## Установка на Ryoku с Nix
 
-Нужны Nix с nixpkgs, действующий Secret Service и хост `topbarGlyph`.
+Нужны Nix с nixpkgs, jq, действующий Secret Service и хост `topbarGlyph`.
 Подходит QS Bar или Orpheus с поддержкой Sprint. Положение настраивается
 в **Orpheus → Layout**. Команда панели — `ryoku-shell ipc call orpheus sprint`.
 
