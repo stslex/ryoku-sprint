@@ -666,7 +666,6 @@ function App() {
           {pages.map(([name, icon], i) => (
             <button
               key={name}
-              title={name}
               aria-label={name}
               aria-current={page === i ? 'page' : undefined}
               onClick={() => {
@@ -698,7 +697,7 @@ function App() {
             </button>
           )}
           <button
-            title="Закрыть · Esc"
+            aria-keyshortcuts="Escape"
             aria-label="Закрыть"
             className="quiet close"
             onClick={() => send('close')}

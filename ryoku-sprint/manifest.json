@@ -1,7 +1,7 @@
 {
   "id": "ryoku-sprint",
   "name": "Sprint",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "author": "stslex <stslex@users.noreply.github.com>",
   "description": "My open sprint issues, pull request reviews and branch-linked agent activity.",
   "license": "MIT",

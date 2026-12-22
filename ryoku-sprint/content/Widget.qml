@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls as Controls
 import Ryoku.PluginKit.Singletons
 
 Item {
@@ -107,9 +106,7 @@ Item {
         }
     }
     MouseArea {
-        id: hit
         anchors.fill: parent
-        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onClicked: mouse => {
@@ -118,8 +115,5 @@ Item {
             else
                 root.activate();
         }
-        Controls.ToolTip.visible: containsMouse
-        Controls.ToolTip.text: root.hint
-        Controls.ToolTip.delay: 180
     }
 }

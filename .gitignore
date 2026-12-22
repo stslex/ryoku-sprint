@@ -9,3 +9,21 @@ profile.json
 
 /.prowl/
 /.prowl-setup.lock
+
+# Local credentials, private settings and UI captures
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+ui.json
+*.sqlite*
+*.db
+*.db-*
+/captures/
+/screenshots/
+/node_modules/
+/ui/node_modules/
+/result-*

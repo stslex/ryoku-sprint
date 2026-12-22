@@ -67,8 +67,8 @@ fn pick_connection(
             ] {
                 let label = text(&s);
                 label.set_max_width_chars(49);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                label.set_tooltip_text(Some(&s));
+                label.set_line_wrap(true);
+                label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
                 if dim {
                     label.style_context().add_class("dim-label");
                 }

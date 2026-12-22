@@ -438,9 +438,6 @@ Item {
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
             onClicked: action.fire()
-            Controls.ToolTip.visible: containsMouse && action.caption === "" && action.hint !== ""
-            Controls.ToolTip.text: action.hint
-            Controls.ToolTip.delay: 450
     }
     }
             Column {
