@@ -214,7 +214,7 @@ fn pull(p: &V, base: &str) -> Reply {
 }
 
 // Only use a Jenkins job's numbered build URL. Never follow arbitrary links supplied by PRs.
-fn build_url(base: &str, link: &str) -> Option<String> {
+pub(crate) fn build_url(base: &str, link: &str) -> Option<String> {
     // Jenkins multibranch encodes a branch separator as %252F inside a job segment.
     static JOB: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(/job/([a-zA-Z0-9_.@-]|%20|%252[Ff])+)+/[0-9]+/?$").unwrap()
@@ -232,7 +232,12 @@ fn build_url(base: &str, link: &str) -> Option<String> {
     }
     Some(link.trim_end_matches('/').into())
 }
-fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
+fn build(
+    profile: &Profile,
+    p: &V,
+    get: &Get,
+    client: &mut Option<Result<crate::jenkins::Client, &'static str>>,
+) -> Option<V> {
     let sha = p["fromRef"]["latestCommit"].as_str()?;
     if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -275,6 +280,13 @@ fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
         .unwrap_or_default();
     let details = if url.is_empty() {
         V::Null
+    } else if let Some(alias) = crate::jenkins::selected(profile) {
+        client
+            .get_or_insert_with(|| crate::jenkins::Client::connect(alias))
+            .as_mut()
+            .ok()
+            .and_then(|c| c.build(&profile.jenkins, &url).ok())
+            .unwrap_or_default()
     } else {
         get("jenkins", &format!("{url}/api/json?tree=building,result")).unwrap_or_default()
     };
@@ -312,6 +324,7 @@ fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
     )
 }
 fn pulls(profile: &Profile, get: &Get) -> Reply {
+    let mut client = None;
     let mut offset = 0;
     let mut rows = vec![];
     let base = &profile.bitbucket;
@@ -327,7 +340,7 @@ fn pulls(profile: &Profile, get: &Get) -> Reply {
             if rows.iter().any(|r: &V| r["url"] == row["url"]) {
                 continue;
             }
-            if let Some(ci) = build(profile, p, get) {
+            if let Some(ci) = build(profile, p, get, &mut client) {
                 if ci["failed"] == true {
                     row["attention"] = json!(true);
                 }
@@ -357,6 +370,10 @@ pub fn verify(service: &str, profile: &Profile, get: &Get) -> Reply {
         )?["values"]
             .is_array(),
         "jenkins" => {
+            if let Some(alias) = crate::jenkins::selected(profile) {
+                crate::jenkins::Client::connect(alias)?.check()?;
+                return Ok(json!({"url":base}));
+            }
             let who = get(
                 "jenkins",
                 &format!("{base}/whoAmI/api/json?tree=authenticated,anonymous"),
@@ -491,7 +508,7 @@ mod tests {
             ]}));}
             assert!(u.starts_with("https://ci.example.org/job/test/42/api/json"));
             Ok(json!({"result":"FAILURE"}))
-        }).unwrap()
+        },&mut None).unwrap()
         };
         assert_eq!(sample(1)["state"], "failed");
         assert_eq!(sample(1)["id"], sample(2)["id"]);
@@ -507,6 +524,7 @@ mod tests {
             {"key":"build","state":"SUCCESSFUL","dateAdded":2}]}),
                 )
             },
+            &mut None,
         )
         .unwrap();
         assert_eq!(ci["state"], "success");
@@ -520,6 +538,7 @@ mod tests {
                 assert!(url.contains("/rest/build-status/"));
                 Ok(json!({"values":[{"state":"INPROGRESS","url":"https://external.example.org"}]}))
             },
+            &mut None,
         )
         .unwrap();
         assert_eq!(ci["state"], "running");

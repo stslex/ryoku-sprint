@@ -39,11 +39,19 @@ pub struct Candidate {
 enum Locator {
     Record(PathBuf, &'static str, &'static str),
     EnvFile(PathBuf),
+    Jenkins,
 }
 
 impl Candidate {
     pub fn select(&self, address: &str) -> Result<Connection, &'static str> {
         match &self.source {
+            Locator::Jenkins => Ok(Connection {
+                base: address.trim().into(),
+                access: Access {
+                    username: String::new(),
+                    source: Source::JenkinsMcp(self.alias.clone()),
+                },
+            }),
             Locator::EnvFile(path) => {
                 let real = path.canonicalize().map_err(|_| UNREADABLE)?;
                 let home = dirs::home_dir()
@@ -143,6 +151,24 @@ fn describe(
                     source,
                 })
             };
+            if service == "jenkins"
+                && server["enabled"] != false
+                && server["disabled"] != true
+                && server
+                    .get("args")
+                    .is_none_or(|a| a.as_array().is_some_and(Vec::is_empty))
+                && server.get("env").is_none()
+                && server.get("environment").is_none()
+                && let Some(file) = crate::jenkins::launcher(home, alias)
+                && server["command"]
+                    .as_str()
+                    .is_some_and(|s| Path::new(s) == file)
+            {
+                add(
+                    "Через Jenkins MCP · без передачи токена".into(),
+                    Locator::Jenkins,
+                );
+            }
             for field in ["env", "environment"] {
                 let record = service_record(server, field, &prefix);
                 if !TOKEN_FIELDS
@@ -485,4 +511,26 @@ fn explicit_service_and_target_only() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn jenkins_standalone_launcher_is_a_distinct_connection() {
+    let doc = serde_json::json!({"mcp_servers":{
+        "jenkins-test":{"command":"/test/.local/bin/jenkins-test-mcp","startup_timeout_sec":40},
+        "jenkins-extra":{"command":"/test/.local/bin/jenkins-extra-mcp","args":["run"]},
+        "jenkins-other":{"command":"/usr/bin/sh"},
+        "jenkins-off":{"command":"/test/.local/bin/jenkins-off-mcp","enabled":false}
+    }});
+    let options = describe(
+        &doc,
+        "jenkins",
+        "Codex",
+        Path::new("mock.toml"),
+        Path::new("/test"),
+    );
+    assert_eq!(options.len(), 1);
+    let c = options[0].select("https://example.org").unwrap();
+    assert!(c.access.valid("jenkins"));
+    assert!(!c.access.valid("jira"));
+    assert!(matches!(c.access.source, Source::JenkinsMcp(s) if s=="jenkins-test"));
 }

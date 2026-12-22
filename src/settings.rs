@@ -128,7 +128,7 @@ fn pick_connection(
     if entries.is_empty() {
         body.add(&note("Для этого сервиса в конфигурациях агентов нет подходящих подключений. Можно ввести API-токен вручную."));
     } else {
-        body.add(&note("Выберите источник. Перед отправкой токена Sprint покажет адрес сервиса и запросит подтверждение."));
+        body.add(&note("Выберите источник. Перед подключением Sprint покажет параметры и запросит подтверждение."));
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_max_content_height(320);
@@ -186,7 +186,7 @@ fn import_connection(
     let Some(choice) = pick_connection(parent, service, name, address) else {
         return;
     };
-    let connection = match choice {
+    let mut connection = match choice {
         Ok(c) => c,
         Err(reason) => {
             let alert = MessageDialog::new(
@@ -203,6 +203,57 @@ fn import_connection(
             return;
         }
     };
+    if let Source::JenkinsMcp(alias) = &connection.access.source {
+        let dialog = gtk::Dialog::with_buttons(
+            Some("Подключить Jenkins MCP"),
+            Some(parent),
+            DialogFlags::MODAL,
+            &[("Отмена", ResponseType::Cancel)],
+        );
+        dialog.set_widget_name("sprint-settings");
+        dialog.set_default_width(480);
+        dialog
+            .add_button("Проверить и подключить", ResponseType::Accept)
+            .style_context()
+            .add_class("suggested-action");
+        let body = dialog.content_area();
+        body.set_spacing(12);
+        body.set_border_width(18);
+        body.add(&heading("Jenkins · через MCP"));
+        body.add(&note(&format!("Sprint запустит ~/.local/bin/{alias}-mcp для проверки сервера и чтения статусов сборок. Токен останется у MCP.")));
+        let url = field("Адрес Jenkins");
+        url.set_text(&connection.base);
+        body.add(&url);
+        let hint = note(
+            "Укажите адрес этого Jenkins для сопоставления сборок с PR. MCP не сообщает адрес сервера.",
+        );
+        body.add(&hint);
+        dialog.show_all();
+        url.grab_focus();
+        while dialog.run() == ResponseType::Accept {
+            let raw = url.text();
+            let raw = raw.trim();
+            let mut profile = Profile::default();
+            profile.set_base(
+                service,
+                if raw.contains("://") {
+                    raw.into()
+                } else {
+                    format!("https://{raw}")
+                },
+            );
+            let Ok(site) = profile.checked() else {
+                hint.set_text("Укажите домен или базовый HTTPS-адрес Jenkins.");
+                continue;
+            };
+            connection.base = site.base(service).into();
+            let _ = proxy.send_event(Msg::Import(service, connection));
+            break;
+        }
+        dialog.hide();
+        dialog.close();
+        return;
+    }
     let prompt = MessageDialog::new(
         Some(parent),
         DialogFlags::MODAL,
@@ -217,6 +268,7 @@ fn import_connection(
     };
     prompt.set_widget_name("sprint-settings");
     let (source, action) = match &connection.access.source {
+        Source::JenkinsMcp(_) => return,
         Source::Variable(var) => (
             format!("Переменная — {var}. Сохранится только её имя."),
             "Подключить через переменную",
@@ -395,13 +447,20 @@ impl Connection {
         let active = saved.api.contains_key(self.service);
         self.verify.set_sensitive(active);
         self.status.set_tooltip_text(None);
-        self.status.set_text(if active {
-            "Сохранено"
-        } else if saved.base(self.service).is_empty() {
-            ""
-        } else {
-            "Нужен токен"
-        });
+        self.status.set_text(
+            if matches!(
+                saved.api.get(self.service).map(|a| &a.source),
+                Some(Source::JenkinsMcp(_))
+            ) {
+                "Через MCP"
+            } else if active {
+                "Сохранено"
+            } else if saved.base(self.service).is_empty() {
+                ""
+            } else {
+                "Нужен токен"
+            },
+        );
     }
 }
 

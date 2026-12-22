@@ -18,6 +18,7 @@ pub struct Access {
 pub enum Source {
     Token(String),
     Variable(String),
+    JenkinsMcp(String),
 }
 pub const NO_VARIABLE: &str = "Переменная недоступна процессу Sprint";
 pub const BAD_TOKEN: &str = "Проверьте API-токен и логин";
@@ -37,6 +38,11 @@ fn valid_token(token: &str) -> bool {
 
 impl Access {
     pub fn valid(&self, service: &str) -> bool {
+        if let Source::JenkinsMcp(alias) = &self.source {
+            return service == "jenkins"
+                && self.username.is_empty()
+                && crate::jenkins::launcher(std::path::Path::new(""), alias).is_some();
+        }
         if (service == "jenkins" && self.username.is_empty())
             || self.username.contains(':')
             || self.username.chars().any(char::is_control)
@@ -46,6 +52,7 @@ impl Access {
         match &self.source {
             Source::Token(t) => valid_token(t),
             Source::Variable(v) => variable_name(v),
+            Source::JenkinsMcp(_) => false,
         }
     }
 
@@ -53,6 +60,7 @@ impl Access {
         let token = match &self.source {
             Source::Variable(var) => std::env::var(var).map_err(|_| NO_VARIABLE)?,
             Source::Token(s) => s.clone(),
+            Source::JenkinsMcp(_) => return Err(BAD_TOKEN),
         };
         if !valid_token(&token) {
             return Err(BAD_TOKEN);

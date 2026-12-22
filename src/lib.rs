@@ -4,6 +4,7 @@ pub mod agents;
 pub mod api;
 pub mod config;
 pub mod import;
+mod jenkins;
 mod mcp;
 pub mod model;
 pub mod preferences;

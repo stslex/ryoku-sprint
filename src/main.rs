@@ -241,7 +241,7 @@ impl App {
                 let form = self.form.as_ref().unwrap();
                 form.signing_in(true);
                 form.checking(service);
-                self.notice("Проверяем токен");
+                self.notice("Проверяем подключение");
                 let (window, g, proxy) = (form.window.id(), self.generation, self.proxy.clone());
                 thread::spawn(move || {
                     let result = api::verify(service, &next, &|requested, url| {
