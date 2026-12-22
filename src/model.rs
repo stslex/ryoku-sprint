@@ -238,6 +238,39 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
     model
 }
 
+/// Apply the same filters as the panel, including rows beyond its first page.
+pub fn archive_ready(feed: &V, ui: &mut Preferences) -> anyhow::Result<()> {
+    for row in sessions(feed, ui) {
+        if is_root_session(&row) && row["state"] == "ready" && row["live"] != true {
+            ui.mark(&row, "archived")?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bulk_archive_only_visible_ready_roots() {
+    let mut p = Preferences {
+        options: crate::preferences::defaults(),
+        ..Default::default()
+    };
+    p.options["showNested"] = json!(true);
+    p.options["hiddenProviders"] = json!(["claude"]);
+    let mut feed = json!({"rows":[
+        {"identity":"a","state":"ready","updated":1},
+        {"identity":"b","state":"ready","provider":"claude"},
+        {"identity":"c","state":"ready","nested":true},
+        {"identity":"d","state":"ready","client":"process"},
+        {"identity":"e","state":"running","live":true},
+        {"identity":"f","state":"unread"}
+    ]});
+    archive_ready(&feed, &mut p).unwrap();
+    assert_eq!(p.marks.len(), 1);
+    assert_eq!(p.marks["a"], (1, "archived".to_owned()));
+    feed["rows"][0]["updated"] = json!(2);
+    assert_eq!(sessions(&feed, &p)[0]["state"], "ready");
+}
+
 // Only retain the last observed CI state for comparison, never show stale CI as current.
 pub fn remember_ci(before: &V, after: &mut V) {
     let previous: HashMap<_, _> = rows(&before["bitbucket"])

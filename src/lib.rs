@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod api;
 pub mod config;
+pub mod import;
 pub mod mcp;
 pub mod model;
 pub mod preferences;

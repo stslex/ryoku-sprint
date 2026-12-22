@@ -413,6 +413,14 @@ Item {
                                 font.letterSpacing: 1.8 * root.s
                                 font.weight: Font.DemiBold
                             }
+                            Action {
+                                visible: root.tab === 2 && block.modelData.group === "ready"
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Очистить все"
+                                verb: "archive"
+                                identity: "ready"
+                            }
                             Icon {
                                 visible: block.done
                                 anchors.right: parent.right

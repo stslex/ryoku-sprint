@@ -34,6 +34,11 @@ fn text(s: &str) -> Label {
     l.set_xalign(0.);
     l
 }
+fn symbol(glyph: &str) -> Label {
+    let l = text(glyph);
+    l.style_context().add_class("symbol");
+    l
+}
 fn heading(s: &str) -> Label {
     let l = text("");
     l.set_markup(&format!("<b>{s}</b>"));
@@ -71,7 +76,7 @@ fn card(parent: &Panel) -> Panel {
     frame.set_shadow_type(gtk::ShadowType::None);
     frame.style_context().add_class("sprint-card");
     let group = Panel::new(Vertical, 9);
-    group.set_border_width(14);
+    group.set_border_width(17);
     frame.add(&group);
     parent.pack_start(&frame, false, false, 0);
     group
@@ -80,11 +85,9 @@ fn page(stack: &gtk::Stack, key: &str, title: &str, subtitle: &str) -> Panel {
     let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     let col = Panel::new(Vertical, 12);
-    col.set_border_width(24);
-    let h = text("");
-    h.set_markup(&format!(
-        "<span size='x-large' weight='bold'>{title}</span>"
-    ));
+    col.set_border_width(30);
+    let h = text(title);
+    h.style_context().add_class("title");
     col.pack_start(&h, false, false, 0);
     let lead = note(subtitle);
     lead.set_margin_bottom(6);
@@ -100,6 +103,70 @@ fn button(name: &str, proxy: &Proxy, action: fn() -> Msg) -> Button {
         let _ = proxy.send_event(action());
     });
     b
+}
+
+fn import_connection(
+    parent: &gtk::Window,
+    service: Service,
+    name: &str,
+    address: &str,
+    proxy: &Proxy,
+) {
+    use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType};
+    let pick = gtk::FileChooserNative::new(
+        Some(&format!("{name} · Выберите конфигурацию MCP или .env")),
+        Some(parent),
+        gtk::FileChooserAction::Open,
+        Some("Проверить файл"),
+        Some("Отмена"),
+    );
+    pick.set_local_only(true);
+    pick.set_show_hidden(true);
+    if pick.run() != ResponseType::Accept {
+        return;
+    }
+    let Some(path) = pick.filename() else { return };
+    let connection = match sprintctl::import::selected(&path, service, address) {
+        Ok(c) => c,
+        Err(reason) => {
+            let alert = MessageDialog::new(
+                Some(parent),
+                DialogFlags::MODAL,
+                MessageType::Warning,
+                ButtonsType::Close,
+                reason,
+            );
+            alert.set_widget_name("sprint-settings");
+            alert.run();
+            alert.close();
+            return;
+        }
+    };
+    let prompt = MessageDialog::new(
+        Some(parent),
+        DialogFlags::MODAL,
+        MessageType::Question,
+        ButtonsType::None,
+        &format!("Передать токен {name} из MCP в Sprint?"),
+    );
+    let login = if connection.access.username.is_empty() {
+        String::new()
+    } else {
+        format!("\nЛогин — {}", connection.access.username)
+    };
+    prompt.set_widget_name("sprint-settings");
+    prompt.set_secondary_text(Some(&format!("Получатель — {}{}\n\nSprint отправит токен этому сервису для проверки. При успехе он заменит подключение {name} и сохранит токен в системной связке ключей для обновления данных. Файл останется без изменений.",connection.base,login)));
+    prompt.add_button("Отмена", ResponseType::Cancel);
+    prompt
+        .add_button("Сохранить токен и подключить", ResponseType::Accept)
+        .style_context()
+        .add_class("suggested-action");
+    prompt.set_default_response(ResponseType::Cancel);
+    let accept = prompt.run() == ResponseType::Accept;
+    prompt.close();
+    if accept {
+        let _ = proxy.send_event(Msg::Import(service, connection));
+    }
 }
 
 struct Connection {
@@ -120,21 +187,28 @@ impl Connection {
             _ => "Jenkins",
         };
         let mode = combo(&[
-            ("web", "Окно Sprint"),
+            ("web", "WebKit"),
             ("token", "API-токен"),
             ("env", "Переменная"),
         ]);
         let status = note("");
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        status.set_max_width_chars(22);
-        let bar = Panel::new(Horizontal, 12);
+        status.set_max_width_chars(15);
+        let bar = Panel::new(Horizontal, 7);
+        let icon = symbol(match service {
+            "jira" => "\u{e862}",
+            "bitbucket" => "\u{e86f}",
+            _ => "\u{e869}",
+        });
+        icon.style_context().add_class("brand-icon");
+        bar.pack_start(&icon, false, false, 0);
         bar.pack_start(&heading(name), false, false, 0);
         bar.pack_start(&status, true, true, 0);
         bar.pack_end(&mode, false, false, 0);
         col.add(&bar);
         let address = field("https://");
         address.set_input_purpose(gtk::InputPurpose::Url);
-        let website = Button::with_label("Сайт ↗");
+        let website = Button::with_label("Браузер ↗");
         website.style_context().add_class("flat");
         website.set_tooltip_text(Some(
             "Открыть сайт в системном браузере, чтобы создать токен в профиле. Сессия браузера останется в браузере.",
@@ -158,6 +232,17 @@ impl Connection {
             }
         });
         bar.pack_end(&website, false, false, 0);
+        let import = Button::with_label("Токен из MCP");
+        import.style_context().add_class("flat");
+        import.set_tooltip_text(Some("Выберите файл MCP. Перед передачей токена Sprint покажет адрес и запросит подтверждение."));
+        let p = proxy.clone();
+        let dest = address.clone();
+        import.connect_clicked(move |b| {
+            if let Some(parent) = b.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()) {
+                import_connection(&parent, service, name, &dest.text(), &p);
+            }
+        });
+        bar.pack_end(&import, false, false, 0);
         let actions = Panel::new(Horizontal, 6);
         let login = Button::with_label("Войти");
         let verify = Button::with_label("Проверить");
@@ -227,14 +312,14 @@ impl Connection {
         mode.connect_changed(move |c| {
             let web = c.active_id().as_deref() == Some("web");
             let env = c.active_id().as_deref() == Some("env");
-            website.set_visible(!web);
+
             extra.set_visible(!web);
             env_row.set_visible(env);
             fields.0.set_visible(!env);
             fields.1.hide();
             fields.2.set_text("");
             login.set_label(if web {
-                "Войти"
+                "Войти в Sprint"
             } else {
                 "Сохранить"
             });
@@ -579,20 +664,13 @@ impl Form {
             .with_title("Sprint")
             .with_visible(false)
             .with_decorations(false)
-            .with_inner_size(LogicalSize::new(820, 654))
-            .with_min_inner_size(LogicalSize::new(690, 460))
+            .with_inner_size(LogicalSize::new(950, 744))
+            .with_min_inner_size(LogicalSize::new(840, 500))
             .build(target)?;
         let host = window.default_vbox().context("GTK window")?;
         host.set_widget_name("sprint-settings");
         let css = gtk::CssProvider::new();
-        css.load_from_data(b"
-          #sprint-settings .sprint-card { border:1px solid alpha(@theme_fg_color,.14); background-color:alpha(@theme_base_color,.56); border-radius:11px; }
-          #sprint-settings .sprint-side { background-color:alpha(@theme_fg_color,.045); }
-          #sprint-settings stacksidebar list { background:transparent; }
-          #sprint-settings stacksidebar row { padding:10px 12px; margin:2px 9px; border-radius:7px; }
-          #sprint-settings stacksidebar row:selected { background-color:alpha(@theme_selected_bg_color,.22); color:@theme_fg_color; font-weight:600; }
-          #sprint-settings button, #sprint-settings entry { border-radius:7px; }
-        ")?;
+        css.load_from_data(crate::theme::css().as_bytes())?;
         if let Some(screen) = gtk::gdk::Screen::default() {
             gtk::StyleContext::add_provider_for_screen(
                 &screen,
@@ -607,20 +685,50 @@ impl Form {
         host.pack_start(&canvas, true, true, 0);
         let side = Panel::new(Vertical, 10);
         side.style_context().add_class("sprint-side");
-        side.set_width_request(182);
+        side.set_width_request(207);
         let brand = Panel::new(Horizontal, 10);
         brand.set_border_width(18);
-        let word = text("");
-        word.set_markup("<span size='large' weight='bold'>✓   Sprint</span>");
+        let logo = symbol("\u{e065}");
+        logo.style_context().add_class("logo");
+        brand.add(&logo);
+        let word = text("Sprint");
+        word.style_context().add_class("word");
         brand.add(&word);
         side.pack_start(&brand, false, false, 0);
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::Crossfade);
         stack.set_transition_duration(125);
-        let sidebar = gtk::StackSidebar::new();
-        sidebar.set_stack(&stack);
-        side.pack_start(&sidebar, true, true, 0);
-        let close = button("Закрыть", &proxy, || Msg::CloseForm);
+        for (id, title, icon) in [
+            ("accounts", "Подключения", "\u{e157}"),
+            ("bar", "Панель", "\u{e8f0}"),
+            ("sprint", "Спринт", "\u{e2e6}"),
+            ("agents", "Агенты", "\u{f06c}"),
+            ("alerts", "Уведомления", "\u{e7f4}"),
+        ] {
+            let item = Button::new();
+            item.style_context().add_class("nav");
+            let row = Panel::new(Horizontal, 12);
+            row.add(&symbol(icon));
+            row.add(&text(title));
+            item.add(&row);
+            let dest = stack.downgrade();
+            item.connect_clicked(move |_| {
+                if let Some(s) = dest.upgrade() {
+                    s.set_visible_child_name(id)
+                }
+            });
+            let style = item.style_context();
+            stack.connect_visible_child_name_notify(move |s| {
+                if s.visible_child_name().as_deref() == Some(id) {
+                    style.add_class("active")
+                } else {
+                    style.remove_class("active")
+                }
+            });
+            side.pack_start(&item, false, false, 0);
+        }
+        let close = button("Закрыть     Esc", &proxy, || Msg::CloseForm);
+        close.style_context().add_class("flat");
         close.set_margin_start(15);
         close.set_margin_end(15);
         close.set_margin_bottom(16);
@@ -634,13 +742,13 @@ impl Form {
             &stack,
             "accounts",
             "Подключения",
-            "Укажите адреса нужных сервисов. Для каждого можно выбрать вход на сайте, токен или переменную окружения.",
+            "Выберите способ входа для каждого сервиса. В браузере можно создать токен, в Sprint — войти через WebKit.",
         );
         let fields = SERVICES
             .into_iter()
             .map(|s| Connection::new(&accounts, s, &proxy))
             .collect();
-        accounts.add(&note("Адреса и вставленные токены хранятся в системной связке ключей. Для переменных сохраняется только имя."));
+        accounts.add(&note("Адреса и токены защищены системной связкой ключей. Для переменных сохраняются только имена."));
         accounts.set_sensitive(!locked);
         let mut prefs = Options::default();
         prefs.pages(&stack);
@@ -791,6 +899,9 @@ impl Form {
     }
     pub fn checking(&self, s: Service) {
         self.status(s, "Проверка…")
+    }
+    pub fn import_failed(&self, s: Service) {
+        self.status(s, "Не импортировано")
     }
     pub fn pending_login(&self, s: Service) {
         self.status(s, "Требуется вход")

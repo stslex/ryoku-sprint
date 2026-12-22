@@ -1,6 +1,8 @@
 mod browser;
 #[cfg(target_os = "linux")]
 mod settings;
+#[cfg(target_os = "linux")]
+mod theme;
 use anyhow::{Context, Result, ensure};
 use browser::{Page, Store};
 use serde_json::{Value as V, json};
@@ -38,6 +40,10 @@ enum Msg {
     Quit,
     #[cfg(target_os = "linux")]
     Save(Option<Service>),
+    #[cfg(target_os = "linux")]
+    Import(Service, sprintctl::import::Connection),
+    #[cfg(target_os = "linux")]
+    Imported(WindowId, u64, Service, Result<Box<Profile>, &'static str>),
     #[cfg(target_os = "linux")]
     Verify(Service),
     #[cfg(target_os = "linux")]
@@ -369,6 +375,67 @@ impl App {
             #[cfg(target_os = "linux")]
             Msg::Save(service) => self.save_form(target, service)?,
             #[cfg(target_os = "linux")]
+            Msg::Import(service, connection) if self.login.is_none() && self.form.is_some() => {
+                let mut next = self.profile.clone();
+                if next
+                    .edit(service, &connection.base, Some(connection.access))
+                    .is_err()
+                    || next.clone().checked().is_err()
+                {
+                    self.notice("Проверьте адрес и параметры подключения");
+                    return Ok(());
+                }
+                let form = self.form.as_ref().unwrap();
+                form.signing_in(true);
+                form.checking(service);
+                self.notice("Проверяем токен");
+                let (window, g, proxy) = (form.window.id(), self.generation, self.proxy.clone());
+                thread::spawn(move || {
+                    let result = api::verify(service, &next, &|requested, url| {
+                        if requested != service || !next.accepts(service, url) {
+                            return Err(OFFLINE);
+                        }
+                        next.api[service].get(next.base(service), url)
+                    })
+                    .map(|_| Box::new(next));
+                    let _ = proxy.send_event(Msg::Imported(window, g, service, result));
+                });
+            }
+            #[cfg(target_os = "linux")]
+            Msg::Imported(window, g, service, result)
+                if g == self.generation
+                    && self
+                        .form
+                        .as_ref()
+                        .is_some_and(|form| form.window.id() == window) =>
+            {
+                let form = self.form.as_ref().unwrap();
+                if self.login.is_some() {
+                    self.notice("Завершите вход и повторите импорт");
+                    return Ok(());
+                }
+                form.signing_in(false);
+                match result {
+                    Err(reason) => {
+                        form.import_failed(service);
+                        self.notice(reason);
+                    }
+                    Ok(next) => {
+                        if let Err(e) = self.replace(target, *next) {
+                            self.form.as_ref().unwrap().import_failed(service);
+                            return Err(e);
+                        }
+                        let form = self.form.as_ref().unwrap();
+                        form.display(&self.profile, Some(service));
+                        form.verified(service, Ok(()));
+                        self.notice("Подключение импортировано");
+                        if self.watch {
+                            self.refresh();
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
             Msg::Defaults => {
                 if let Some(form) = &self.form {
                     form.defaults()
@@ -423,7 +490,13 @@ impl App {
                 self.data.as_object_mut().unwrap().remove("launchError");
             }
             Msg::Control(action, id) => {
-                if action == "tab" {
+                if action == "archive" && id == "ready" {
+                    let mut next = self.ui.clone();
+                    model::archive_ready(&self.feed.value, &mut next)?;
+                    next.save()?;
+                    self.ui = next;
+                    self.emit();
+                } else if action == "tab" {
                     if self.ui.options["rememberTab"] == true
                         && let Ok(tab @ 0..=2) = id.parse::<u8>()
                     {
@@ -668,6 +741,7 @@ fn run() -> Result<()> {
                     "refresh" => Msg::Refresh,
                     "agents" => Msg::Agents(true),
                     "hide-agents" => Msg::Agents(false),
+                    "archive ready" => Msg::Control("archive".into(), "ready".into()),
                     "quit" => break,
                     _ => match line.split_once(' ') {
                         Some((

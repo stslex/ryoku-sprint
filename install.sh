@@ -14,7 +14,13 @@ if [[ -e "$bin/sprintctl" || -L "$bin/sprintctl" ]]; then
     fi
 fi
 # The out-link retains the complete WebKit/GTK closure across Nix GC.
-nix-build ./default.nix --out-link "$lib/current" "$@"
+nix --extra-experimental-features 'nix-command flakes' build .#sprintctl --out-link "$lib/current" "$@"
+ryoku plugin validate "$lib/current/share/ryoku/ryoku-sprint"
+apps=${XDG_DATA_HOME:-"$HOME/.local/share"}/applications
+mkdir -p "$apps"
+if [[ ! -e "$apps/sprintctl.desktop" && ! -L "$apps/sprintctl.desktop" ]]; then
+    ln -s "$lib/current/share/applications/sprintctl.desktop" "$apps/sprintctl.desktop"
+fi
 ln -sfn "$lib/current/bin/sprintctl" "$bin/sprintctl"
 # The Ryoku CLI requires removing the previous receipt before reinstalling.
 if ryoku plugin list --json | jq -e 'any(.[]; .id == "ryoku-sprint")' >/dev/null; then
@@ -22,7 +28,16 @@ if ryoku plugin list --json | jq -e 'any(.[]; .id == "ryoku-sprint")' >/dev/null
     if [[ -f "$settings" ]] && jq -e 'any(.. | objects; .["ryoku-sprint"]?.settings.showAgents == false)' "$settings" >/dev/null; then
         "$bin/sprintctl" migrate-agents-off
     fi
+    # Allow Orpheus to unload the old service before it sees the new receipt.
+    # Back-to-back writes to plugins.json can be coalesced by the file watcher.
+    old_watch=$(pgrep -o -u "$UID" -x -f "$bin/sprintctl watch( --legacy-agents-off)?" || true)
     ryoku plugin remove ryoku-sprint
+    if [[ -n "$old_watch" ]]; then
+        for ((i = 0; i < 40; ++i)); do
+            kill -0 "$old_watch" 2>/dev/null || break
+            sleep .1
+        done
+    fi
 fi
-PATH="$bin:$PATH" ryoku plugin add "$PWD/ryoku-sprint" --bar --yes
+PATH="$bin:$PATH" ryoku plugin add "$lib/current/share/ryoku/ryoku-sprint" --bar --yes
 printf '%s\n' 'Sprint установлен. Откройте виджет и нажмите «Настроить подключения».'
