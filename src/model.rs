@@ -1,7 +1,7 @@
 //! Shared view model. Clients only render rows, styles and user actions.
 use crate::preferences::Preferences;
 use serde_json::{Value as V, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn list(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -42,17 +42,18 @@ fn issue_links(row: &V, tasks: &[V]) -> V {
     )
 }
 
-fn issues(raw: &V, settings: &V) -> Vec<V> {
+fn issues(raw: &V, settings: &V, filter: bool) -> Vec<V> {
     let mut visible: Vec<_> = rows(raw)
         .iter()
         .filter(|r| {
-            settings[match key(r, "group") {
-                "active" => "showActive",
-                "done" => "showDone",
-                "review" => "showReview",
-                "blocked" => "showBlocked",
-                _ => "showTodo",
-            }] != false
+            !filter
+                || settings[match key(r, "group") {
+                    "active" => "showActive",
+                    "done" => "showDone",
+                    "review" => "showReview",
+                    "blocked" => "showBlocked",
+                    _ => "showTodo",
+                }] != false
         })
         .cloned()
         .collect();
@@ -126,12 +127,18 @@ fn sessions(feed: &V, ui: &Preferences) -> Vec<V> {
             r["state"] = json!(state);
         }
         let state = key(&r, "state");
-        if list(&s["hiddenStates"]).contains(&r["state"])
-            || (state == "read" && s["showRead"] == false)
-            || (state == "archived" && s["showArchived"] != true)
-            || (matches!(state, "read" | "ready" | "unread" | "failed")
-                && s["showFinished"] == false)
-        {
+        let hidden = list(&s["hiddenStates"]).contains(&r["state"]);
+        // Settings loaded from disk use only hiddenStates. Also accept callers
+        // providing the original display switches directly.
+        let archived = s["showArchived"].as_bool().unwrap_or_else(|| {
+            !hidden && s["hiddenStates"].is_array() && s["showFinished"].is_null()
+        });
+        if match state {
+            "archived" => !archived,
+            "read" => hidden || s["showRead"] == false || s["showFinished"] == false,
+            "ready" | "unread" | "failed" => hidden || s["showFinished"] == false,
+            _ => hidden,
+        } {
             continue;
         }
         for (setting, fields) in [
@@ -160,16 +167,51 @@ fn sessions(feed: &V, ui: &Preferences) -> Vec<V> {
 pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
     let s = &ui.options;
     let mut model = data.clone();
-    let tasks = issues(&data["jira"], s);
-    let prs = rows(&data["bitbucket"])
+    // The progress bar describes the sprint, even if the user hides done rows.
+    let all = issues(&data["jira"], s, false);
+    let sprint_done = all.iter().filter(|t| t["group"] == "done").count();
+    let sprint_total = all.len();
+    let tasks = if [
+        "showActive",
+        "showReview",
+        "showTodo",
+        "showDone",
+        "showBlocked",
+    ]
+    .iter()
+    .any(|k| s[*k] == false)
+    {
+        issues(&data["jira"], s, true)
+    } else {
+        all
+    };
+    let mut prs = rows(&data["bitbucket"])
         .iter()
         .filter(|r| s["showDrafts"] != false || r["draft"] != true)
         .cloned()
         .collect::<Vec<_>>();
-    let agents = sessions(feed, ui);
+    for pr in &mut prs {
+        pr["urgent"] = json!(
+            pr["attention"] == true || pr["ci"]["state"] == "failed" || pr["ci"]["failed"] == true
+        );
+    }
+    let mut agents = sessions(feed, ui);
+    for agent in &mut agents {
+        agent["urgent"] = json!(
+            is_root_session(agent)
+                && matches!(
+                    key(agent, "state"),
+                    "waiting" | "unread" | "failed" | "ready"
+                )
+        );
+    }
     let done = tasks.iter().filter(|t| t["group"] == "done").count();
     let remaining = tasks.len() - done;
-    let pr_attention = prs.iter().filter(|p| p["attention"] == true).count();
+    let pr_attention = prs.iter().filter(|p| p["urgent"] == true).count();
+    let ready_count = agents
+        .iter()
+        .filter(|a| is_root_session(a) && a["state"] == "ready" && a["live"] != true)
+        .count();
     let agent_attention = agents
         .iter()
         .filter(|a| {
@@ -181,6 +223,11 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
         .iter()
         .filter(|a| is_root_session(a) && a["live"] == true)
         .count();
+    let bar_agents = match key(s, "barAgentMode") {
+        "attention" => agent_attention + ready_count,
+        "all" => session_count,
+        _ => live,
+    };
     let bar_pr = match key(s, "barPrMode") {
         "attention" => pr_attention,
         "running" | "failed" => prs
@@ -210,9 +257,13 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
         }
     );
     model["done"] = json!(done);
+    model["sprintDone"] = json!(sprint_done);
+    model["sprintTotal"] = json!(sprint_total);
     model["remaining"] = json!(remaining);
     model["barIssues"] = json!(bar_issue);
     model["barPrs"] = json!(bar_pr);
+    model["barAgents"] = json!(bar_agents);
+    model["readyCount"] = json!(ready_count);
     model["attention"] = json!(pr_attention);
     model["agentAttention"] = json!(agent_attention);
     model["live"] = json!(live);
@@ -220,10 +271,17 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
     model["feed"] = json!({"rows":agents,"offline":feed["offline"]});
     model["jira"]["rows"] = json!(tasks);
     model["bitbucket"]["rows"] = json!(prs);
+    let mut needs_attention = 0;
     for (i, t) in tasks.iter().enumerate() {
         let row = &mut model["jira"]["rows"][i];
         row["prs"] = related(t, &prs);
         row["workers"] = related(t, &agents);
+        let urgent = t["group"] == "blocked"
+            || list(&t["children"]).iter().any(|c| c["group"] == "blocked")
+            || linked_urgent(&row["prs"], &prs)
+            || linked_urgent(&row["workers"], &agents);
+        row["urgent"] = json!(urgent);
+        needs_attention += usize::from(urgent);
     }
     for (i, p) in prs.iter().enumerate() {
         let row = &mut model["bitbucket"]["rows"][i];
@@ -235,7 +293,30 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
         model["feed"]["rows"][i]["issues"] = related(a, &tasks);
         model["feed"]["rows"][i]["issueLinks"] = issue_links(a, &tasks);
     }
+    // A blocked task, failed PR and waiting session on the same thread
+    // count once. Unlinked work still counts even with Jira unavailable.
+    let mut seen = HashSet::new();
+    for row in rows(&model["bitbucket"]).iter().chain(rows(&model["feed"])) {
+        if row["urgent"] != true || !list(&row["issues"]).is_empty() {
+            continue;
+        }
+        if let [id] = list(&row["keys"])
+            && let Some(id) = id.as_str().filter(|id| !id.is_empty())
+            && !seen.insert(id)
+        {
+            continue;
+        }
+        needs_attention += 1;
+    }
+    model["needsAttention"] = json!(needs_attention);
     model
+}
+
+fn linked_urgent(indices: &V, rows: &[V]) -> bool {
+    list(indices)
+        .iter()
+        .filter_map(V::as_u64)
+        .any(|i| rows[i as usize]["urgent"] == true)
 }
 
 /// Apply the same filters as the panel, including rows beyond its first page.
@@ -307,7 +388,22 @@ pub fn agent_events(before: &V, after: &V, ui: &Preferences) -> Vec<V> {
 pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
     let mut notices = Vec::new();
     let s = &after["options"];
-    let mut push = |tab: u8, text: String| notices.push(json!({"tab":tab,"text":text}));
+    let mut push = |tab: u8, kind: &str, target: &str, text: String| {
+        let rule = &s["delivery"][kind];
+        let bar = rule["bar"].as_bool().unwrap_or(s["notifyInBar"] == true);
+        let desktop = rule["desktop"]
+            .as_bool()
+            .unwrap_or(s["notifyDesktop"] == true);
+        let history = rule["history"]
+            .as_bool()
+            .unwrap_or(s["notifyHistory"] == true);
+        if s[kind] != false && (bar || desktop || history) {
+            notices.push(json!({
+                "tab":tab, "kind":kind, "target":target, "text":text,
+                "bar":bar, "desktop":desktop, "history":history
+            }));
+        }
+    };
     if source == "bitbucket" && after[source]["error"].is_null() {
         let old: HashMap<_, _> = rows(&before[source])
             .iter()
@@ -321,17 +417,30 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
             let id = key(p, "id");
             if prev["ci"]["state"] != ci["state"] || prev["ci"]["id"] != ci["id"] {
                 let label = format!("{} {id}", key(p, "repo"));
-                if ci["state"] == "success" && s["notifyBuildSuccess"] == true {
-                    push(1, format!("Сборка готова · {label}"));
+                if ci["state"] == "success" {
+                    push(
+                        1,
+                        "notifyBuildSuccess",
+                        key(p, "url"),
+                        format!("Сборка готова · {label}"),
+                    );
                 }
-                if ci["state"] == "failed" && s["notifyBuildFailure"] == true {
-                    push(1, format!("Ошибка сборки · {label}"));
+                if ci["state"] == "failed" {
+                    push(
+                        1,
+                        "notifyBuildFailure",
+                        key(p, "url"),
+                        format!("Ошибка сборки · {label}"),
+                    );
                 }
             }
-            if s["notifyReview"] == true
-                && (p["status"] != prev["status"] || p["approved"] != prev["approved"])
-            {
-                push(1, format!("PR {id} · {}", key(p, "status")));
+            if p["status"] != prev["status"] || p["approved"] != prev["approved"] {
+                push(
+                    1,
+                    "notifyReview",
+                    key(p, "url"),
+                    format!("PR {id} · {}", key(p, "status")),
+                );
             }
         }
     }
@@ -357,10 +466,11 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
             if prev["live"] == true
                 && agent["live"] == false
                 && matches!(key(agent, "state"), "ready" | "unread" | "read" | "failed")
-                && s["notifyAgentDone"] == true
             {
                 push(
                     2,
+                    "notifyAgentDone",
+                    key(agent, "identity"),
                     format!(
                         "{} · {name}",
                         if agent["state"] == "failed" {
@@ -371,11 +481,13 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
                     ),
                 );
             }
-            if prev["state"] != "waiting"
-                && agent["state"] == "waiting"
-                && s["notifyAgentWaiting"] == true
-            {
-                push(2, format!("Ждёт ответа · {name}"));
+            if prev["state"] != "waiting" && agent["state"] == "waiting" {
+                push(
+                    2,
+                    "notifyAgentWaiting",
+                    key(agent, "identity"),
+                    format!("Ждёт ответа · {name}"),
+                );
             }
         }
     }
@@ -391,6 +503,106 @@ mod tests {
             options: defaults(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn progress_ignores_visibility_but_respects_subtask_grouping() {
+        let data = json!({"jira":{"rows":[
+            {"id":"EX-1","group":"done"},
+            {"id":"EX-2","group":"done"},
+            {"id":"EX-3","parent":"EX-2","group":"review"},
+            {"id":"EX-4","group":"active"}
+        ]}});
+        let mut p = ui();
+        p.options["showDone"] = json!(false);
+        p.options["showActive"] = json!(false);
+        let merged = dashboard(&data, &V::Null, &p);
+        assert_eq!(merged["sprintTotal"], 3);
+        assert_eq!(merged["sprintDone"], 1);
+        assert_eq!(merged["remaining"], 1);
+        assert_eq!(merged["jira"]["rows"][0]["id"], "EX-3");
+        p.options["groupMode"] = json!("separate");
+        let separate = dashboard(&data, &V::Null, &p);
+        assert_eq!(separate["sprintTotal"], 4);
+        assert_eq!(separate["sprintDone"], 2);
+    }
+
+    #[test]
+    fn attention_count_follows_threads_and_includes_pending_unlinked_work() {
+        let data = json!({
+            "jira":{"rows":[
+                {"id":"EX-1","group":"active"},
+                {"id":"EX-2","parent":"EX-1","group":"review"},
+                {"id":"EX-3","group":"blocked"},
+                {"id":"EX-4","group":"active"}
+            ]},
+            "bitbucket":{"rows":[
+                {"keys":["EX-2"],"ci":{"state":"failed"}},
+                {"keys":["EX-4"],"attention":true,"draft":true},
+                {"keys":["EX-5"],"attention":true}
+            ]}
+        });
+        let feed = json!({"rows":[
+            {"identity":"a","state":"waiting","keys":["EX-1"],"live":true},
+            {"identity":"b","state":"failed","keys":["EX-5"]},
+            {"identity":"c","state":"ready","keys":[]},
+            {"identity":"d","state":"unread","keys":[]},
+            {"identity":"e","state":"ready","nested":true,"keys":["EX-4"]},
+            {"identity":"f","state":"waiting","client":"process","keys":["EX-4"]},
+            {"identity":"g","state":"read","keys":[]}
+        ]});
+        let mut p = ui();
+        p.options["showNested"] = json!(true);
+        p.options["barAgentMode"] = json!("attention");
+        let snapshot = dashboard(&data, &feed, &p);
+        assert_eq!(snapshot["needsAttention"], 5);
+        assert_eq!(snapshot["barAgents"], 4);
+        assert_eq!(snapshot["readyCount"], 1);
+        assert_eq!(snapshot["bitbucket"]["rows"][0]["urgent"], true);
+        assert_eq!(snapshot["jira"]["rows"][0]["urgent"], true);
+        assert_eq!(snapshot["jira"]["rows"][1]["urgent"], true);
+        assert_eq!(snapshot["jira"]["rows"][2]["urgent"], false);
+        p.options["barAgentMode"] = json!("active");
+        assert_eq!(dashboard(&data, &feed, &p)["barAgents"], 1);
+        p.options["barAgentMode"] = json!("all");
+        assert_eq!(dashboard(&data, &feed, &p)["barAgents"], 5);
+        archive_ready(&feed, &mut p).unwrap();
+        let archived = dashboard(&data, &feed, &p);
+        assert_eq!(archived["readyCount"], 0);
+        assert_eq!(archived["needsAttention"], 4);
+    }
+
+    #[test]
+    fn events_route_to_the_changed_item_and_respect_per_event_channels() {
+        let original = json!({
+            "bitbucket":{"rows":[{"url":"https://example.org/pr/12","ci":{"state":"running"},"approved":0}]},
+            "feed":{"rows":[{"identity":"session-1","live":true,"state":"running"}]}
+        });
+        let mut after = original.clone();
+        after["options"] = crate::preferences::clean(&json!({"delivery":{
+            "notifyBuildFailure":{"history":true},
+            "notifyReview":{"bar":true},
+            "notifyAgentWaiting":{"desktop":true}
+        }}));
+        after["bitbucket"]["rows"][0]["ci"]["state"] = json!("failed");
+        after["bitbucket"]["rows"][0]["approved"] = json!(1);
+        after["feed"]["rows"][0]["state"] = json!("waiting");
+        let pr = events(&original, &after, "bitbucket");
+        assert_eq!(pr.len(), 2);
+        assert_eq!(pr[0]["kind"], "notifyBuildFailure");
+        assert_eq!(pr[0]["target"], "https://example.org/pr/12");
+        assert_eq!(pr[0]["history"], true);
+        assert_eq!(pr[0]["bar"], false);
+        assert_eq!(pr[0]["desktop"], false);
+        assert_eq!(pr[1]["target"], pr[0]["target"]);
+        assert_eq!(pr[1]["bar"], true);
+        assert_eq!(pr[1]["history"], false);
+        let session = events(&original, &after, "feed");
+        assert_eq!(session.len(), 1);
+        assert_eq!(session[0]["target"], "session-1");
+        assert_eq!(session[0]["desktop"], true);
+        assert_eq!(session[0]["bar"], false);
+        after["options"]["delivery"]["notifyAgentWaiting"]["desktop"] = json!(false);
+        assert!(events(&original, &after, "feed").is_empty());
     }
     #[test]
     fn joins_filters_and_groups() {

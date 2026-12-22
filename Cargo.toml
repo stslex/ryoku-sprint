@@ -1,6 +1,6 @@
 [package]
 name = "sprintctl"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -25,6 +25,7 @@ strip = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+wry = { version = "0.55", default-features = false, features = ["os-webview"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

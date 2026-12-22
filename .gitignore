@@ -6,3 +6,6 @@ profile.json
 
 /target/
 /result
+
+/.prowl/
+/.prowl-setup.lock

@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+mod connections;
+#[cfg(target_os = "linux")]
 mod settings;
 #[cfg(target_os = "linux")]
 mod theme;
@@ -35,21 +37,13 @@ enum Msg {
     Refresh,
     Quit,
     #[cfg(target_os = "linux")]
-    CheckAll,
+    Ui(WindowId, V),
+    Patch(V),
     #[cfg(target_os = "linux")]
     Import(Service, sprintctl::import::Connection),
     #[cfg(target_os = "linux")]
     Imported(WindowId, u64, Service, Result<Box<Profile>, &'static str>),
-    #[cfg(target_os = "linux")]
-    Verify(Service),
-    #[cfg(target_os = "linux")]
-    Apply,
-    #[cfg(target_os = "linux")]
-    Defaults,
-    #[cfg(target_os = "linux")]
-    Forget,
-    #[cfg(target_os = "linux")]
-    CloseForm,
+
     Agents(bool),
     Feed(u64, agents::Feed),
     Control(String, String),
@@ -59,9 +53,41 @@ enum Msg {
     Get(u64, Service, String, Sender<Reply>),
     Synced(u64, Service, Reply),
 }
+type Mark = (i64, String);
+struct Undo {
+    // Restore only the records touched by this action. Preserve later marks, options and tab.
+    entries: Vec<(String, Option<Mark>, Mark)>,
+}
+impl Undo {
+    fn between(before: &Preferences, after: &Preferences) -> Self {
+        let entries = after
+            .marks
+            .iter()
+            .filter_map(|(id, mark)| {
+                let old = before.marks.get(id);
+                (old != Some(mark)).then(|| (id.clone(), old.cloned(), mark.clone()))
+            })
+            .collect();
+        Self { entries }
+    }
+    fn restore(&self, next: &mut Preferences) {
+        for (id, old, mark) in &self.entries {
+            if next.marks.get(id) != Some(mark) {
+                continue;
+            }
+            if let Some(value) = old {
+                next.marks.insert(id.clone(), value.clone());
+            } else {
+                next.marks.remove(id);
+            }
+        }
+    }
+}
+
 struct App {
     ui: Preferences,
     previous: V,
+    undo: Option<Undo>,
     proxy: Proxy,
     dir: PathBuf,
     watch: bool,
@@ -92,13 +118,17 @@ impl App {
         self.publish(source, vec![]);
     }
     fn publish(&mut self, source: &str, mut notices: Vec<V>) {
-        if !self.watch {
-            return;
-        }
         self.data["configured"] = json!(!self.profile.api.is_empty());
         self.data["refreshing"] = json!(self.busy > 0);
         self.data["generation"] = json!(self.generation);
         let mut next = model::dashboard(&self.data, &self.feed.value, &self.ui);
+        #[cfg(target_os = "linux")]
+        if let Some(form) = &self.form {
+            form.update(&next, source)
+        }
+        if !self.watch {
+            return;
+        }
         notices.extend(model::events(&self.previous, &next, source));
         next["notices"] = V::Array(notices);
         println!("{next}");
@@ -146,17 +176,11 @@ impl App {
                 }
             }
         }
-        let form = Form::new(
-            target,
-            self.proxy.clone(),
-            &self.profile,
-            &self.ui.options,
-            locked,
-        )?;
-        self.form = Some(form);
+        self.form = Some(Form::new(target, self.proxy.clone(), locked)?);
         Ok(())
     }
     fn reset(&mut self) {
+        self.undo = None;
         self.previous = V::Null;
         self.generation += 1;
         self.busy = 0;
@@ -180,7 +204,7 @@ impl App {
     #[cfg(target_os = "linux")]
     fn verify(&self, service: Service) {
         let Some(form) = &self.form else { return };
-        if !self.profile.api.contains_key(service) || !form.matches(&self.profile, service) {
+        if !self.profile.api.contains_key(service) || form.locked {
             self.notice("Подключите сервис для этого адреса");
             return;
         }
@@ -216,19 +240,86 @@ impl App {
         }
         Ok(())
     }
+    fn patch(&mut self, values: V) {
+        let Some(patch) = values.as_object() else {
+            return;
+        };
+        let mut next = self.ui.clone();
+        if let Some(options) = next.options.as_object_mut() {
+            options.extend(patch.clone())
+        }
+        next.options = sprintctl::preferences::clean(&next.options);
+        if next.options["rememberTab"] == false {
+            next.tab = 0
+        }
+        if next.save().is_err() {
+            self.notice("Не удалось сохранить настройку. Изменение отменено.");
+            self.data["uiError"] = json!("Не удалось сохранить настройку");
+            self.emit();
+            self.data.as_object_mut().unwrap().remove("uiError");
+            return;
+        }
+        self.ui = next;
+        self.emit();
+    }
+    #[cfg(target_os = "linux")]
+    fn ui_event(&mut self, id: WindowId, v: V) -> Result<()> {
+        let Some(form) = self.form.as_ref().filter(|f| f.window.id() == id) else {
+            return Ok(());
+        };
+        let service = SERVICES.into_iter().find(|s| v["service"] == *s);
+        match (v["action"].as_str(), service) {
+            (Some("ready"), _) => form.init(
+                &self.profile,
+                &self.ui.options,
+                &model::dashboard(&self.data, &self.feed.value, &self.ui),
+            ),
+            (Some("close"), _) => self.form = None,
+            (Some("drag"), _) => {
+                let _ = form.window.drag_window();
+            }
+            (Some("patch"), _) => self.patch(v["values"].clone()),
+            (Some("check"), Some(s)) => self.verify(s),
+            (Some("checkAll"), _) => {
+                for s in SERVICES {
+                    if self.profile.api.contains_key(s) {
+                        self.verify(s)
+                    }
+                }
+            }
+            (Some("manual" | "mcp"), Some(s)) => {
+                let address = v["address"]
+                    .as_str()
+                    .filter(|a| !a.trim().is_empty())
+                    .unwrap_or(self.profile.base(s));
+                form.connect(s, address, v["action"] == "manual", &self.proxy);
+            }
+            (Some("forget"), _) if !form.locked && v["confirmed"] == true => {
+                self.replace(Profile::default())?;
+                for service in SERVICES {
+                    let path = self.dir.join(service);
+                    if path.is_dir() {
+                        fs::remove_dir_all(path)?;
+                    }
+                }
+                self.form.as_ref().unwrap().display(&self.profile);
+                self.notice("Подключения удалены");
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     fn handle(&mut self, target: &Target, msg: Msg) -> Result<()> {
         match msg {
             Msg::Setup => self.setup(target)?,
             #[cfg(target_os = "linux")]
-            Msg::CheckAll => {
-                for service in SERVICES {
-                    if self.profile.api.contains_key(service) {
-                        self.verify(service);
-                    }
-                }
-            }
+            Msg::Ui(id, v) => self.ui_event(id, v)?,
+            Msg::Patch(values) => self.patch(values),
             #[cfg(target_os = "linux")]
             Msg::Import(service, connection) if self.form.is_some() => {
+                if self.form.as_ref().is_some_and(|f| f.locked) {
+                    return Ok(());
+                }
                 let mut next = self.profile.clone();
                 if next
                     .edit(service, &connection.base, Some(connection.access))
@@ -275,7 +366,7 @@ impl App {
                             return Err(e);
                         }
                         let form = self.form.as_ref().unwrap();
-                        form.display(&self.profile, Some(service));
+                        form.display(&self.profile);
                         form.verified(service, Ok(()));
                         self.notice("Подключение сохранено");
                         if self.watch {
@@ -285,50 +376,9 @@ impl App {
                 }
             }
             #[cfg(target_os = "linux")]
-            Msg::Defaults => {
-                if let Some(form) = &self.form {
-                    form.defaults()
-                }
-            }
-            #[cfg(target_os = "linux")]
-            Msg::Apply => {
-                if let Some(form) = &self.form {
-                    let mut next = self.ui.clone();
-                    next.options = sprintctl::preferences::clean(&form.options());
-                    if next.options["rememberTab"] == false {
-                        next.tab = 0
-                    }
-                    if next.save().is_err() {
-                        self.notice("Не удалось сохранить настройки");
-                        return Ok(());
-                    }
-                    self.ui = next;
-                    self.notice("Настройки сохранены");
-                    self.emit();
-                }
-            }
-            #[cfg(target_os = "linux")]
-            Msg::Forget if self.form.is_some() => {
-                self.replace(Profile::default())?;
-                // Older versions used separate WebKit profiles. Only clear them
-                // on an explicit, confirmed reset.
-                for service in SERVICES {
-                    let path = self.dir.join(service);
-                    if path.is_dir() {
-                        fs::remove_dir_all(path)?;
-                    }
-                }
-                self.form.as_ref().unwrap().display(&self.profile, None);
-                self.notice("Подключения удалены");
-            }
-            #[cfg(target_os = "linux")]
-            Msg::CloseForm => self.form = None,
-            #[cfg(target_os = "linux")]
-            Msg::Verify(service) => self.verify(service),
-            #[cfg(target_os = "linux")]
             Msg::Verified(g, s, result) if g == self.generation => {
                 if let Some(form) = &self.form
-                    && form.matches(&self.profile, s)
+                    && !form.locked
                 {
                     form.verified(s, result);
                 }
@@ -342,9 +392,25 @@ impl App {
                 if action == "archive" && id == "ready" {
                     let mut next = self.ui.clone();
                     model::archive_ready(&self.feed.value, &mut next)?;
+                    let undo = Undo::between(&self.ui, &next);
                     next.save()?;
+                    self.data["archivedCount"] = json!(undo.entries.len());
+                    self.undo = Some(undo);
                     self.ui = next;
                     self.emit();
+                    self.data.as_object_mut().unwrap().remove("archivedCount");
+                } else if action == "undo" && id == "archive" {
+                    let Some(undo) = &self.undo else {
+                        return Ok(());
+                    };
+                    let mut next = self.ui.clone();
+                    undo.restore(&mut next);
+                    next.save()?;
+                    self.undo = None;
+                    self.ui = next;
+                    self.data["restored"] = json!(true);
+                    self.emit();
+                    self.data.as_object_mut().unwrap().remove("restored");
                 } else if action == "tab" {
                     if self.ui.options["rememberTab"] == true
                         && let Ok(tab @ 0..=2) = id.parse::<u8>()
@@ -374,6 +440,10 @@ impl App {
                     next.save()?;
                     self.ui = next;
                     self.emit();
+                } else if action == "open" {
+                    self.data["launchError"] = json!("Сессия больше недоступна");
+                    self.emit();
+                    self.data.as_object_mut().unwrap().remove("launchError");
                 }
             }
             Msg::Agents(true) if !self.polling && self.ui.options["showAgents"] != false => {
@@ -479,6 +549,7 @@ fn run() -> Result<()> {
     let mut app = App {
         ui: Preferences::load(),
         previous: V::Null,
+        undo: None,
         proxy: proxy.clone(),
         dir,
         watch,
@@ -504,6 +575,13 @@ fn run() -> Result<()> {
                     "refresh" => Msg::Refresh,
                     "agents" => Msg::Agents(true),
                     "hide-agents" => Msg::Agents(false),
+                    "undo archive" => Msg::Control("undo".into(), "archive".into()),
+                    s if s.starts_with("patch ") && s.len() <= 8192 => {
+                        let Ok(values) = serde_json::from_str(&s[6..]) else {
+                            continue;
+                        };
+                        Msg::Patch(values)
+                    }
                     "archive ready" => Msg::Control("archive".into(), "ready".into()),
                     "quit" => break,
                     _ => match line.split_once(' ') {
@@ -554,4 +632,22 @@ fn main() {
         eprintln!("Sprint недоступен. Если виджет уже запущен, откройте настройки в его панели.");
         std::process::exit(1);
     }
+}
+
+#[test]
+fn undo_keeps_unrelated_updates() {
+    let mut before = Preferences::default();
+    before.marks.insert("a".into(), (1, "read".into()));
+    let mut next = before.clone();
+    for id in ["a", "b", "c"] {
+        next.marks.insert(id.into(), (2, "archived".into()));
+    }
+    let undo = Undo::between(&before, &next);
+    next.marks.insert("b".into(), (3, "unread".into()));
+    next.tab = 2;
+    undo.restore(&mut next);
+    assert_eq!(next.marks["a"], before.marks["a"]);
+    assert_eq!(next.marks["b"].1, "unread");
+    assert!(!next.marks.contains_key("c"));
+    assert_eq!(next.tab, 2);
 }

@@ -10,20 +10,94 @@ use std::{
     path::PathBuf,
 };
 
+const EVENTS: [&str; 5] = [
+    "notifyBuildSuccess",
+    "notifyBuildFailure",
+    "notifyReview",
+    "notifyAgentDone",
+    "notifyAgentWaiting",
+];
+const CHANNELS: [(&str, &str); 3] = [
+    ("bar", "notifyInBar"),
+    ("desktop", "notifyDesktop"),
+    ("history", "notifyHistory"),
+];
+const STATES: [&str; 8] = [
+    "running", "ready", "read", "unread", "unknown", "waiting", "failed", "archived",
+];
+
 pub fn defaults() -> V {
+    clean(&V::Null)
+}
+
+fn base_options() -> V {
     json!({
         "barIssues":true,"barPrs":true,"barAgents":true,"barAttention":true,"showDrafts":false,
         "showDone":true,"showBlocked":true,"showReview":true,"showActive":true,"showTodo":true,
-        "showUnlinked":true,"showNested":false,"showFinished":true,"showRead":true,"showArchived":false,
+        "showUnlinked":true,"showNested":false,
         "showNames":true,"showBranch":true,"showProject":true,"showModel":true,"showActivity":true,"showAgentState":true,
         "notifyBuildSuccess":true,"notifyBuildFailure":true,"notifyAgentDone":true,"notifyAgentWaiting":true,
-        "notifyReview":false,"notifyInBar":true,"notifyDesktop":false,"rememberTab":true,"animateTabs":true,"showAgents":true,
-        "groupMode":"thread","hiddenProviders":[],"hiddenStates":[],"barIssueMode":"remaining",
+        "notifyReview":false,"notifyInBar":true,"notifyDesktop":false,"notifyHistory":true,
+        "rememberTab":true,"animateTabs":true,"showAgents":true,"prioritize":true,
+        "density":"comfort","barStyle":"compact","barAgentMode":"active",
+        "groupMode":"thread","hiddenProviders":[],"hiddenStates":["archived"],"barIssueMode":"remaining",
         "barPrMode":"open","refreshMinutes":3,"noticeSeconds":15
     })
 }
+
+// Old profiles used one flag per event and a pair of global destinations. New
+// profiles control each cell independently. Derive the old summary flags from
+// the matrix so they can never override an explicitly selected destination.
+fn delivery(settings: &V, result: &mut V) {
+    for kind in EVENTS {
+        for (channel, global) in CHANNELS {
+            let enabled = if let Some(rule) = settings["delivery"].get(kind) {
+                rule[channel] == true
+            } else {
+                result[kind] == true && result[global] == true
+            };
+            result["delivery"][kind][channel] = json!(enabled);
+        }
+        result[kind] = json!(
+            CHANNELS
+                .iter()
+                .any(|(channel, _)| result["delivery"][kind][*channel] == true)
+        );
+    }
+    for (channel, global) in CHANNELS {
+        result[global] = json!(
+            EVENTS
+                .iter()
+                .any(|kind| result["delivery"][*kind][channel] == true)
+        );
+    }
+}
+
+// In v1 a row had to pass both the individual filters and the group switches.
+// Collapse that intersection once so changing one checkbox can show it again.
+fn hidden_states(settings: &V) -> V {
+    let hidden = settings["hiddenStates"].as_array();
+    let legacy = ["showFinished", "showRead", "showArchived"]
+        .iter()
+        .any(|k| settings[*k].is_boolean());
+    json!(
+        STATES
+            .into_iter()
+            .filter(|state| {
+                hidden.is_some_and(|states| states.iter().any(|v| v == *state))
+                    || (*state == "archived"
+                        && (legacy || hidden.is_none())
+                        && settings["showArchived"] != true)
+                    || (*state == "read" && settings["showRead"] == false)
+                    || (matches!(*state, "ready" | "read" | "unread" | "failed")
+                        && settings["showFinished"] == false)
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
 pub fn clean(settings: &V) -> V {
-    let mut result = defaults();
+    let mut result = base_options();
     for (key, value) in result.as_object_mut().unwrap() {
         let next = &settings[key.as_str()];
         if value.is_boolean() && next.is_boolean() {
@@ -34,6 +108,9 @@ pub fn clean(settings: &V) -> V {
         ("groupMode", &["thread", "merge", "separate"][..]),
         ("barIssueMode", &["remaining", "active", "review"]),
         ("barPrMode", &["open", "attention", "failed", "running"]),
+        ("barAgentMode", &["active", "attention", "all"]),
+        ("barStyle", &["compact", "detail", "attention"]),
+        ("density", &["comfort", "compact"]),
     ] {
         if let Some(value) = settings[k].as_str()
             && options.contains(&value)
@@ -46,39 +123,29 @@ pub fn clean(settings: &V) -> V {
             result[key] = json!(n.clamp(min, max));
         }
     }
-    for (k, options) in [
-        (
-            "hiddenProviders",
-            &[
-                "codex",
-                "codex-cli",
-                "antigravity",
-                "hermes",
-                "zai",
-                "opencode",
-                "claude",
-                "gemini",
-                "copilot",
-                "routes",
-                "other",
-            ][..],
-        ),
-        (
-            "hiddenStates",
-            &[
-                "running", "ready", "read", "unread", "unknown", "waiting", "failed", "archived",
-            ],
-        ),
-    ] {
-        if let Some(a) = settings[k].as_array() {
-            result[k] = json!(
-                options
-                    .iter()
-                    .filter(|v| a.iter().any(|i| i == **v))
-                    .collect::<Vec<_>>()
-            );
-        }
+    if let Some(hidden) = settings["hiddenProviders"].as_array() {
+        let providers = [
+            "codex",
+            "codex-cli",
+            "antigravity",
+            "hermes",
+            "zai",
+            "opencode",
+            "claude",
+            "gemini",
+            "copilot",
+            "routes",
+            "other",
+        ];
+        result["hiddenProviders"] = json!(
+            providers
+                .into_iter()
+                .filter(|v| hidden.iter().any(|i| i == *v))
+                .collect::<Vec<_>>()
+        );
     }
+    result["hiddenStates"] = hidden_states(settings);
+    delivery(settings, &mut result);
     result
 }
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -157,7 +224,7 @@ impl Preferences {
             .open(&tmp)?;
         let result = (|| -> Result<()> {
             let mut stored = serde_json::to_value(self)?;
-            stored["version"] = json!(1);
+            stored["version"] = json!(2);
             file.write_all(&serde_json::to_vec(&stored)?)?;
             fs::rename(&tmp, dir.join("ui.json"))?;
             Ok(())
@@ -194,4 +261,65 @@ fn nested_agents_hidden_by_default_and_opt_in_preserved() {
     assert_eq!(legacy.tab, 1);
     let chosen = Preferences::decode(br#"{"version":1,"options":{"showNested":true}}"#).unwrap();
     assert_eq!(clean(&chosen.options)["showNested"], true);
+}
+
+#[test]
+fn display_options_are_allowlisted_and_hidden_states_are_independent() {
+    let mut p = clean(&json!({
+        "density":"compact","barStyle":"detail","barAgentMode":"attention","prioritize":false,
+        "showArchived":false,"showFinished":false,"showRead":true,
+        "hiddenStates":["unknown","invalid","unknown"]
+    }));
+    assert_eq!(p["density"], "compact");
+    assert_eq!(p["barStyle"], "detail");
+    assert_eq!(p["barAgentMode"], "attention");
+    assert_eq!(p["prioritize"], false);
+    assert_eq!(
+        p["hiddenStates"],
+        json!(["ready", "read", "unread", "unknown", "failed", "archived"])
+    );
+    for key in ["showRead", "showFinished", "showArchived"] {
+        assert!(p.get(key).is_none());
+    }
+    assert_eq!(p, clean(&p));
+    p["hiddenStates"] = json!([]);
+    assert_eq!(clean(&p)["hiddenStates"], json!([]));
+    assert_eq!(
+        clean(&json!({"showArchived":true}))["hiddenStates"],
+        json!([])
+    );
+    assert_eq!(
+        clean(&json!({"showRead":false}))["hiddenStates"],
+        json!(["read", "archived"])
+    );
+    assert_eq!(
+        clean(&json!({"density":42,"barStyle":"bad","barAgentMode":"bad"})),
+        defaults()
+    );
+}
+
+#[test]
+fn delivery_migrates_legacy_options_and_allows_independent_destinations() {
+    let mut p = clean(&json!({
+        "notifyInBar":false, "notifyDesktop":true, "notifyAgentDone":false, "notifyReview":true
+    }));
+    assert_eq!(
+        p["delivery"]["notifyReview"],
+        json!({"bar":false,"desktop":true,"history":true})
+    );
+    assert_eq!(
+        p["delivery"]["notifyAgentDone"],
+        json!({"bar":false,"desktop":false,"history":false})
+    );
+    p["delivery"]["notifyAgentDone"] = json!({"bar":true,"extra":true,"desktop":"yes"});
+    p["delivery"]["unexpected"] = json!({"bar":true});
+    let next = clean(&p);
+    assert!(next["delivery"].get("unexpected").is_none());
+    assert_eq!(
+        next["delivery"]["notifyAgentDone"],
+        json!({"bar":true,"desktop":false,"history":false})
+    );
+    assert_eq!(next["notifyAgentDone"], true);
+    assert_eq!(next["notifyInBar"], true);
+    assert_eq!(clean(&next), next);
 }

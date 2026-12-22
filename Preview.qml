@@ -56,12 +56,19 @@ ShellRoot {
             sample.jira.rows[0].workers = [0];
             sample.jira.rows[0].children = [{id:"MOB-901", title:"Поиск по названию", status:"В работе", url:"https://example.org/901"}];
             sample.attention=1;
+            sample.needsAttention=2;
+            sample.readyCount=0;
+            sample.jira.rows[2].urgent=true;
+            sample.jira.rows[4].urgent=true;
+            sample.bitbucket.rows[0].urgent=true;
+            sample.bitbucket.rows[0].issueLinks=[sample.jira.rows[4]];
             sample.jira.rows[2].workers = [1];
             sample.jira.rows[3].prs = [1];
             sample.jira.rows[4].prs = [0];
             sample.bitbucket.rows[0].issues = [4];
-            sample.bitbucket.rows[0].ci = {url:"https://example.org/job/demo/1", status:"Ошибка", failed:true};
+            sample.bitbucket.rows[0].ci = {url:"https://example.org/job/demo/1", status:"Ошибка",state:"failed", failed:true};
             sample.bitbucket.rows[1].issues = [3];
+            sample.bitbucket.rows[1].ci={status:"Успешно",state:"success"};
             sample.jenkins = {synced:now, url:"https://example.org/ci"};
             snapshot = sample;
         }
@@ -74,26 +81,27 @@ ShellRoot {
         Rectangle {
             id: surface
             color: Theme.cardBot
-            width: 472
+            width: panel.width+40
             height: panel.height + 80
             Rectangle {
                 x: 8; y: 8
                 width: parent.width - 16
                 height: 34
                 color: Theme.cardTop
-                Content.Widget { anchors.centerIn: parent; pluginApi: api; active: true }
+                Content.Widget { id: meter; anchors.centerIn: parent; pluginApi: api; active: true }
             }
             Rectangle {
                 x: 8; y: 50
                 color: Theme.cardTop
                 width: parent.width - 16
                 height: panel.height + 22
-                Content.Panel { id: panel; x:12; y:11; pluginApi:api; active:true }
+                Content.Panel { id: panel; x:12; y:11; pluginApi:api; active:true; s:Number(Quickshell.env("SPRINT_SCALE"))||1; widthBudget: Math.min(560,432*s) }
             }
         }
         Timer {
             property int step: 0
-            interval: 450; running: true; repeat: true
+            property real steadyWidth: 0
+            interval: 450; running: Quickshell.env("SPRINT_INTERACTIVE")!== "1"; repeat: true
             onTriggered: {
                 if (demo.liveDir && (!data.snapshot.jira || data.refreshing)) return;
                 console.log("Sprint view", step, panel.width, panel.height, data.remaining, data.pulls.length, data.agents.length, data.feed.offline.length);
@@ -105,15 +113,33 @@ ShellRoot {
                 stop();
                 surface.grabToImage(result => {
                     if (!result.saveToFile(demo.out + "/" + step + ".png")) console.error("Save failed");
-                    if (step === 0) panel.tab = 1;
+                    if (step === 0) { steadyWidth=meter.width; panel.choose(1); }
                     if (step === 1) panel.expanded = data.pulls[0].url;
-                    if (step === 2) { panel.tab = 2; panel.expanded = "c"; }
-                    if (step === 3) { panel.tab = 0; panel.expanded = data.issues[3].url; }
+                    if (step === 2) { panel.choose(2); panel.expanded = "c"; }
+                    if (step === 3) {
+                        panel.choose(1);
+                        if(panel.expanded!==data.pulls[0].url) console.error("Lost PR selection");
+                        panel.choose(0); panel.expanded = data.issues[0].url;
+                    }
                     if (step === 4) {
+                        data.announce([{tab:1,kind:"notifyBuildFailure",target:data.pulls[0].url,
+                            text:"Сборка упала · calendar #124",bar:true,desktop:false,history:true}]);
+                        panel.switchLayer("history");
+                    }
+                    if (step === 5){
+                        if(Math.abs(meter.width-steadyWidth)>.5 || data.history.length!==1)console.error("Notice layout changed");
+                        data.notices=[]; data.history=[]; panel.switchLayer("filters");
+                        meter.widthBudget=168;
+                        data.snapshot = Object.assign({}, data.snapshot, {options:{barStyle:"detail"}, barIssues:102, barPrs:29, barAgents:11});
+                    }
+                    if (step === 6) {
+                        if(meter.withNames || meter.width > 168) console.error("Notice display overflow");
+                        meter.widthBudget=220;
+                        panel.switchLayer("");
                         data.snapshot = { configured:true, jira: { error:"Нет связи" }, bitbucket: { error:"Нет связи" } };
                     }
-                    if (step === 5) { data.snapshot = {}; }
-                    if (step++ === 6) Qt.quit();
+                    if (step === 7) { data.snapshot = {}; }
+                    if (step++ === 8) Qt.quit();
                     else start();
                 });
             }

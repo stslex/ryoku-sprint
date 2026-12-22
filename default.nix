@@ -4,15 +4,17 @@
 
 pkgs.rustPlatform.buildRustPackage {
   pname = "sprintctl";
-  version = "0.6.1";
+  version = "0.7.0";
   src = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./Cargo.lock
       ./src
+      ./ui/style.css
     ];
   };
+  SPRINT_UI = import ./ui { inherit pkgs; };
   cargoLock.lockFile = ./Cargo.lock;
   nativeCheckInputs = [ pkgs.sqlite ];
   nativeBuildInputs = with pkgs; [
@@ -21,22 +23,24 @@ pkgs.rustPlatform.buildRustPackage {
   ];
   buildInputs = with pkgs; [
     gtk3
+    webkitgtk_4_1
+    libsoup_3
     glib-networking
     dbus
   ];
   postInstall = ''
-    mkdir -p "$out/share/applications" "$out/share/ryoku"
-    cp -R ${./ryoku-sprint} "$out/share/ryoku/ryoku-sprint"
-    cat > "$out/share/applications/sprintctl.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Sprint
-Comment=Ryoku Sprint settings
-Exec=$out/bin/sprintctl setup
-Icon=view-task
-Categories=Utility;ProjectManagement;
-Terminal=false
-EOF
+        mkdir -p "$out/share/applications" "$out/share/ryoku"
+        cp -R ${./ryoku-sprint} "$out/share/ryoku/ryoku-sprint"
+        cat > "$out/share/applications/sprintctl.desktop" <<EOF
+    [Desktop Entry]
+    Type=Application
+    Name=Sprint
+    Comment=Ryoku Sprint settings
+    Exec=$out/bin/sprintctl setup
+    Icon=view-task
+    Categories=Utility;ProjectManagement;
+    Terminal=false
+    EOF
   '';
   preFixup = ''
     gappsWrapperArgs+=(--prefix PATH : "${
