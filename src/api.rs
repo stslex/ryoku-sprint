@@ -7,7 +7,7 @@ use url::Url;
 
 pub type Reply = Result<V, &'static str>;
 pub type Get<'a> = dyn Fn(&'static str, &str) -> Reply + 'a;
-pub const LOGIN: &str = "Войдите в сервис";
+pub const LOGIN: &str = "Проверьте API-токен";
 pub const OFFLINE: &str = "Нет связи";
 const INVALID: &str = "Неожиданный ответ";
 const JQL: &str = "assignee = currentUser() AND sprint in openSprints() ORDER BY updated DESC";

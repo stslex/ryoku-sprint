@@ -1,4 +1,4 @@
-//! Native Ryoku preferences. WebKit is reserved for sign-in and REST pages.
+//! Native Ryoku preferences.
 use crate::{Msg, Proxy, Service, Target};
 use anyhow::{Context, Result};
 use gtk::{
@@ -10,7 +10,7 @@ use gtk::{
 use serde_json::{Value as V, json};
 use sprintctl::{
     config::{Profile, SERVICES},
-    mcp, preferences,
+    preferences,
     tokens::{Access, Source},
 };
 use tao::{
@@ -105,6 +105,76 @@ fn button(name: &str, proxy: &Proxy, action: fn() -> Msg) -> Button {
     b
 }
 
+fn pick_connection(
+    parent: &gtk::Window,
+    service: Service,
+    name: &str,
+    address: &str,
+) -> Option<Result<sprintctl::import::Connection, &'static str>> {
+    use gtk::{Dialog, DialogFlags, ResponseType};
+    let entries = sprintctl::import::available(service);
+    let dialog = Dialog::with_buttons(
+        Some(&format!("{name} · Подключения MCP")),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[("Отмена", ResponseType::Cancel)],
+    );
+    dialog.set_widget_name("sprint-settings");
+    dialog.set_default_width(505);
+    let body = dialog.content_area();
+    body.set_border_width(18);
+    body.set_spacing(12);
+    body.add(&heading(&format!("{name} · Подключения MCP")));
+    if entries.is_empty() {
+        body.add(&note("Для этого сервиса в конфигурациях агентов нет подходящих подключений. Можно ввести API-токен вручную."));
+    } else {
+        body.add(&note("Выберите источник. Перед отправкой токена Sprint покажет адрес сервиса и запросит подтверждение."));
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_max_content_height(320);
+        scroll.set_propagate_natural_height(true);
+        let rows = Panel::new(Vertical, 6);
+        for (i, option) in entries.iter().take(u16::MAX as usize).enumerate() {
+            let item = Button::new();
+            let col = Panel::new(Vertical, 4);
+            col.set_border_width(9);
+            for (s, dim) in [
+                (format!("{}  ·  {}", option.client, option.alias), false),
+                (option.detail.clone(), true),
+            ] {
+                let label = text(&s);
+                label.set_max_width_chars(49);
+                label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                label.set_tooltip_text(Some(&s));
+                if dim {
+                    label.style_context().add_class("dim-label");
+                }
+                col.add(&label);
+            }
+            item.add(&col);
+            let d = dialog.downgrade();
+            item.connect_clicked(move |_| {
+                if let Some(d) = d.upgrade() {
+                    d.response(ResponseType::Other(i as u16 + 1));
+                }
+            });
+            rows.add(&item);
+        }
+        scroll.add(&rows);
+        body.add(&scroll);
+    }
+    dialog.show_all();
+    let result = dialog.run();
+    dialog.hide();
+    dialog.close();
+    match result {
+        ResponseType::Other(id) if id > 0 => {
+            Some(entries.get(usize::from(id) - 1)?.select(address))
+        }
+        _ => None,
+    }
+}
+
 fn import_connection(
     parent: &gtk::Window,
     service: Service,
@@ -113,20 +183,10 @@ fn import_connection(
     proxy: &Proxy,
 ) {
     use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType};
-    let pick = gtk::FileChooserNative::new(
-        Some(&format!("{name} · Выберите конфигурацию MCP или .env")),
-        Some(parent),
-        gtk::FileChooserAction::Open,
-        Some("Проверить файл"),
-        Some("Отмена"),
-    );
-    pick.set_local_only(true);
-    pick.set_show_hidden(true);
-    if pick.run() != ResponseType::Accept {
+    let Some(choice) = pick_connection(parent, service, name, address) else {
         return;
-    }
-    let Some(path) = pick.filename() else { return };
-    let connection = match sprintctl::import::selected(&path, service, address) {
+    };
+    let connection = match choice {
         Ok(c) => c,
         Err(reason) => {
             let alert = MessageDialog::new(
@@ -138,6 +198,7 @@ fn import_connection(
             );
             alert.set_widget_name("sprint-settings");
             alert.run();
+            alert.hide();
             alert.close();
             return;
         }
@@ -155,254 +216,192 @@ fn import_connection(
         format!("\nЛогин — {}", connection.access.username)
     };
     prompt.set_widget_name("sprint-settings");
-    prompt.set_secondary_text(Some(&format!("Получатель — {}{}\n\nSprint отправит токен этому сервису для проверки. При успехе он заменит подключение {name} и сохранит токен в системной связке ключей для обновления данных. Файл останется без изменений.",connection.base,login)));
+    let (source, action) = match &connection.access.source {
+        Source::Variable(var) => (
+            format!("Переменная — {var}. Сохранится только её имя."),
+            "Подключить через переменную",
+        ),
+        Source::Token(_) => (
+            "Токен сохранится в системной связке ключей.".to_owned(),
+            "Сохранить токен и подключить",
+        ),
+    };
+    let change =
+        if !address.trim().is_empty() && address.trim().trim_end_matches('/') != connection.base {
+            "Изменится адрес сервиса.\n"
+        } else {
+            ""
+        };
+    prompt.set_secondary_text(Some(&format!("{change}Получатель — {}{}\n\nSprint отправит токен этому сервису для проверки. При успехе он заменит подключение {name}. {source} Файл останется без изменений.",connection.base,login)));
     prompt.add_button("Отмена", ResponseType::Cancel);
     prompt
-        .add_button("Сохранить токен и подключить", ResponseType::Accept)
+        .add_button(action, ResponseType::Accept)
         .style_context()
         .add_class("suggested-action");
     prompt.set_default_response(ResponseType::Cancel);
     let accept = prompt.run() == ResponseType::Accept;
+    prompt.hide();
     prompt.close();
     if accept {
         let _ = proxy.send_event(Msg::Import(service, connection));
     }
 }
 
+fn manual_connection(
+    parent: &gtk::Window,
+    service: Service,
+    name: &str,
+    address: &str,
+    proxy: &Proxy,
+) {
+    use gtk::{Dialog, DialogFlags, ResponseType};
+    let d = Dialog::with_buttons(
+        Some(&format!("{name} · API-токен")),
+        Some(parent),
+        DialogFlags::MODAL,
+        &[("Отмена", ResponseType::Cancel)],
+    );
+    d.set_widget_name("sprint-settings");
+    d.set_default_width(480);
+    d.add_button("Проверить и сохранить", ResponseType::Accept)
+        .style_context()
+        .add_class("suggested-action");
+    let col = d.content_area();
+    col.set_spacing(12);
+    col.set_border_width(18);
+    col.add(&heading(&format!("{name} · API-токен")));
+    let url = field("HTTPS-адрес сервиса");
+    url.set_text(address);
+    let username = field(if service == "jenkins" {
+        "Логин Jenkins"
+    } else {
+        "Логин для Basic · необязательно"
+    });
+    let token = field("API-токен");
+    token.set_visibility(false);
+    token.set_input_purpose(gtk::InputPurpose::Password);
+    token.set_max_length(4096);
+    col.add(&url);
+    col.add(&username);
+    col.add(&token);
+    let note = note(
+        "Sprint проверит токен по указанному адресу. После успешной проверки подключение сохранится в системной связке ключей.",
+    );
+    col.add(&note);
+    d.show_all();
+    if !address.is_empty() {
+        token.grab_focus();
+    }
+    while d.run() == ResponseType::Accept {
+        let mut p = Profile::default();
+        p.set_base(service, url.text().to_string());
+        let Ok(site) = p.checked() else {
+            note.set_text("Укажите базовый HTTPS-адрес сервиса.");
+            continue;
+        };
+        let access = Access {
+            username: username.text().trim().to_owned(),
+            source: Source::Token(token.text().trim().into()),
+        };
+        if !access.valid(service) {
+            note.set_text(if service == "jenkins" {
+                "Введите логин Jenkins и API-токен."
+            } else {
+                "Проверьте логин и API-токен."
+            });
+            continue;
+        }
+        let _ = proxy.send_event(Msg::Import(
+            service,
+            sprintctl::import::Connection {
+                base: site.base(service).into(),
+                access,
+            },
+        ));
+        break;
+    }
+    token.set_text("");
+    d.hide();
+    d.close();
+}
+
 struct Connection {
     service: Service,
     address: Entry,
-    mode: ComboBoxText,
-    username: Entry,
-    token: Entry,
-    variable: Entry,
     status: Label,
+    verify: Button,
 }
 impl Connection {
     fn new(container: &Panel, service: Service, proxy: &Proxy) -> Self {
         let col = card(container);
-        let name = match service {
-            "jira" => "Jira",
-            "bitbucket" => "Bitbucket",
-            _ => "Jenkins",
+        let (name, glyph) = match service {
+            "jira" => ("Jira", "\u{e862}"),
+            "bitbucket" => ("Bitbucket", "\u{e86f}"),
+            _ => ("Jenkins", "\u{e869}"),
         };
-        let mode = combo(&[
-            ("web", "WebKit"),
-            ("token", "API-токен"),
-            ("env", "Переменная"),
-        ]);
         let status = note("");
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        status.set_max_width_chars(15);
+        status.set_max_width_chars(17);
         let bar = Panel::new(Horizontal, 7);
-        let icon = symbol(match service {
-            "jira" => "\u{e862}",
-            "bitbucket" => "\u{e86f}",
-            _ => "\u{e869}",
-        });
+        let icon = symbol(glyph);
         icon.style_context().add_class("brand-icon");
-        bar.pack_start(&icon, false, false, 0);
-        bar.pack_start(&heading(name), false, false, 0);
+        bar.add(&icon);
+        bar.add(&heading(name));
         bar.pack_start(&status, true, true, 0);
-        bar.pack_end(&mode, false, false, 0);
-        col.add(&bar);
-        let address = field("https://");
+        let address = field("HTTPS-адрес · если не указан в MCP");
         address.set_input_purpose(gtk::InputPurpose::Url);
-        let website = Button::with_label("Браузер ↗");
-        website.style_context().add_class("flat");
-        website.set_tooltip_text(Some(
-            "Открыть сайт в системном браузере, чтобы создать токен в профиле. Сессия браузера останется в браузере.",
-        ));
-        let url = address.clone();
-        let feedback = status.clone();
-        website.connect_clicked(move |_| {
-            let mut p = Profile::default();
-            p.set_base(service, url.text().to_string());
-            let Ok(site) = p.checked() else {
-                feedback.set_text("Укажите HTTPS-адрес");
-                return;
-            };
-            if gtk::gio::AppInfo::launch_default_for_uri(
-                site.base(service),
-                None::<&gtk::gio::AppLaunchContext>,
-            )
-            .is_err()
-            {
-                feedback.set_text("Браузер недоступен");
-            }
-        });
-        bar.pack_end(&website, false, false, 0);
-        let import = Button::with_label("Токен из MCP");
-        import.style_context().add_class("flat");
-        import.set_tooltip_text(Some("Выберите файл MCP. Перед передачей токена Sprint покажет адрес и запросит подтверждение."));
-        let p = proxy.clone();
-        let dest = address.clone();
-        import.connect_clicked(move |b| {
-            if let Some(parent) = b.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()) {
-                import_connection(&parent, service, name, &dest.text(), &p);
-            }
-        });
-        bar.pack_end(&import, false, false, 0);
-        let actions = Panel::new(Horizontal, 6);
-        let login = Button::with_label("Войти");
+        let manual = Button::with_label("Ввести вручную");
+        manual.style_context().add_class("flat");
+        let find = Button::with_label("Найти в MCP");
+        find.style_context().add_class("suggested-action");
+        for (button, action) in [
+            (
+                &manual,
+                manual_connection as fn(&gtk::Window, Service, &str, &str, &Proxy),
+            ),
+            (&find, import_connection),
+        ] {
+            let p = proxy.clone();
+            let url = address.clone();
+            button.connect_clicked(move |b| {
+                if let Some(parent) = b.toplevel().and_then(|w| w.downcast::<gtk::Window>().ok()) {
+                    action(&parent, service, name, &url.text(), &p);
+                }
+            });
+            bar.add(button);
+        }
+        col.add(&bar);
         let verify = Button::with_label("Проверить");
-        let p = proxy.clone();
-        login.connect_clicked(move |_| {
-            let _ = p.send_event(Msg::Save(Some(service)));
-        });
         let p = proxy.clone();
         verify.connect_clicked(move |_| {
             let _ = p.send_event(Msg::Verify(service));
         });
-        actions.add(&verify);
-        actions.add(&login);
-        col.add(&pair(&address, &actions));
-
-        let username = field(if service == "jenkins" {
-            "Логин Jenkins"
-        } else {
-            "Логин для Basic, если нужен"
-        });
-        let token = field("Вставьте API-токен");
-        token.set_visibility(false);
-        token.set_input_purpose(gtk::InputPurpose::Password);
-        token.set_max_length(4096);
-        let variable = field(&format!("{}_API_TOKEN", service.to_uppercase()));
-        variable.set_max_length(128);
-        let find = Button::with_label("Найти в MCP");
-        find.set_tooltip_text(Some(
-            "Найти имена переменных в настройках MCP. Значения токенов не импортируются.",
-        ));
-        let env_row = pair(&variable, &find);
-        let extra = Panel::new(Vertical, 8);
-        extra.add(&username);
-        extra.add(&token);
-        extra.add(&env_row);
-        let found = ComboBoxText::new();
-        let selected = variable.clone();
-        found.connect_changed(move |c| {
-            if let Some(name) = c.active_id() {
-                selected.set_text(&name)
-            }
-        });
-        extra.add(&found);
-        col.add(&extra);
-        let results = found.clone();
+        col.add(&pair(&address, &verify));
         let feedback = status.clone();
-        find.connect_clicked(move |_| {
-            let refs = mcp::find(service);
-            results.remove_all();
-            for (name, client) in &refs {
-                results.append(Some(name), &format!("{name} · {client}"));
-            }
-            results.set_visible(!refs.is_empty());
-            if refs.is_empty() {
-                feedback.set_text("Ссылок в MCP нет");
-            } else {
-                feedback.set_text("Выберите переменную");
-                let choices = results.clone();
-                gtk::glib::idle_add_local_once(move || {
-                    if choices.is_mapped() {
-                        choices.popup();
-                    }
-                });
-            }
+        address.connect_changed(move |_| {
+            feedback.set_text("");
+            feedback.set_tooltip_text(None);
         });
-        let fields = (token.clone(), found.clone(), status.clone());
-        mode.connect_changed(move |c| {
-            let web = c.active_id().as_deref() == Some("web");
-            let env = c.active_id().as_deref() == Some("env");
-
-            extra.set_visible(!web);
-            env_row.set_visible(env);
-            fields.0.set_visible(!env);
-            fields.1.hide();
-            fields.2.set_text("");
-            login.set_label(if web {
-                "Войти в Sprint"
-            } else {
-                "Сохранить"
-            });
-        });
-        for e in [&address, &username, &variable, &token] {
-            let label = status.clone();
-            e.connect_changed(move |_| {
-                label.set_text("");
-                label.set_tooltip_text(None);
-            });
-        }
-        // Bind new input and selected environment references to the intended
-        // service. Editing its destination must require an explicit choice.
-        for e in [&address, &username] {
-            let (secret, name, choices) = (token.clone(), variable.clone(), found.clone());
-            e.connect_changed(move |_| {
-                secret.set_text("");
-                secret.set_placeholder_text(Some("Вставьте API-токен"));
-                name.set_text("");
-                choices.remove_all();
-                choices.hide();
-            });
-        }
         Self {
             service,
             address,
-            mode,
-            username,
-            token,
-            variable,
             status,
+            verify,
         }
     }
 
     fn show(&self, saved: &Profile) {
-        let access = saved.api.get(self.service);
-        let source = access.map(|a| &a.source);
         self.address.set_text(saved.base(self.service));
-        self.username.set_text(access.map_or("", |a| &a.username));
-        self.token.set_text("");
-        self.token
-            .set_placeholder_text(Some(if matches!(source, Some(Source::Token(_))) {
-                "Сохранён в связке ключей · вставьте для замены"
-            } else {
-                "Вставьте API-токен"
-            }));
-        self.variable
-            .set_text(if let Some(Source::Variable(name)) = source {
-                name
-            } else {
-                ""
-            });
-        self.mode.set_active(None);
-        self.mode.set_active_id(Some(match source {
-            None => "web",
-            Some(Source::Variable(_)) => "env",
-            Some(Source::Token(_)) => "token",
-        }));
-        self.status
-            .set_text(if saved.base(self.service).is_empty() {
-                ""
-            } else {
-                "Сохранено"
-            });
-    }
-
-    fn update(&self, next: &mut Profile) -> Result<(), &'static str> {
-        if self.address.text().trim().is_empty()
-            && self.variable.text().is_empty()
-            && self.token.text().is_empty()
-        {
-            return next.edit(self.service, "", None);
-        }
-        let source = match self.mode.active_id().as_deref() {
-            Some("env") => Some(Source::Variable(self.variable.text().trim().to_owned())),
-            Some("token") => Some(Source::Token(self.token.text().trim().to_owned())),
-            _ => None,
-        };
-        let access = source.map(|source| Access {
-            username: self.username.text().trim().to_owned(),
-            source,
+        let active = saved.api.contains_key(self.service);
+        self.verify.set_sensitive(active);
+        self.status.set_tooltip_text(None);
+        self.status.set_text(if active {
+            "Сохранено"
+        } else if saved.base(self.service).is_empty() {
+            ""
+        } else {
+            "Нужен токен"
         });
-        next.edit(self.service, &self.address.text(), access)
     }
 }
 
@@ -742,7 +741,7 @@ impl Form {
             &stack,
             "accounts",
             "Подключения",
-            "Выберите способ входа для каждого сервиса. В браузере можно создать токен, в Sprint — войти через WebKit.",
+            "Найдите подключение в настройках агентов или введите API-токен вручную. Перед сохранением Sprint проверит доступ.",
         );
         let fields = SERVICES
             .into_iter()
@@ -769,10 +768,7 @@ impl Form {
         erase.style_context().add_class("destructive-action");
         confirm.add(&cancel);
         confirm.add(&erase);
-        let save = button("Сохранить и войти", &proxy, || {
-            Msg::Save(None)
-        });
-        save.set_sensitive(!locked);
+        let save = button("Проверить все", &proxy, || Msg::CheckAll);
         let apply = button("Применить", &proxy, || Msg::Apply);
         let defaults = Button::with_label("По умолчанию");
         for b in [&save, &apply] {
@@ -862,7 +858,8 @@ impl Form {
     }
     pub fn signing_in(&self, active: bool) {
         self.accounts.set_sensitive(!active);
-        self.save.set_sensitive(!active);
+        self.save
+            .set_sensitive(!active && self.fields.iter().any(|f| f.verify.is_sensitive()));
         self.forget.set_sensitive(!active);
     }
     pub fn display(&self, p: &Profile, selected: Option<Service>) {
@@ -874,22 +871,12 @@ impl Form {
             }
         }
         self.forget.set_visible(p != &Profile::default());
-    }
-    pub fn draft(&self, p: &Profile, selected: Option<Service>) -> Result<Profile, &'static str> {
-        let mut next = p.clone();
-        for field in &self.fields {
-            if selected.is_none_or(|s| s == field.service) {
-                if selected.is_some() && field.address.text().trim().is_empty() {
-                    return Err("Укажите адрес сервиса");
-                }
-                field.update(&mut next)?;
-            }
-        }
-        next.checked()
-            .map_err(|_| "Укажите разные HTTPS-адреса без параметров")
+        self.save.set_sensitive(!p.api.is_empty());
     }
     pub fn matches(&self, p: &Profile, s: Service) -> bool {
-        self.draft(p, Some(s)).is_ok_and(|v| v == *p)
+        self.fields
+            .iter()
+            .any(|f| f.service == s && f.address.text().trim().trim_end_matches('/') == p.base(s))
     }
     fn status(&self, s: Service, value: &str) {
         if let Some(field) = self.fields.iter().find(|f| f.service == s) {
@@ -901,10 +888,7 @@ impl Form {
         self.status(s, "Проверка…")
     }
     pub fn import_failed(&self, s: Service) {
-        self.status(s, "Не импортировано")
-    }
-    pub fn pending_login(&self, s: Service) {
-        self.status(s, "Требуется вход")
+        self.status(s, "Не сохранено")
     }
     pub fn verified(&self, s: Service, result: Result<(), &'static str>) {
         let status = result.err().unwrap_or("Подключено");

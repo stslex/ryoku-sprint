@@ -1,10 +1,8 @@
-mod browser;
 #[cfg(target_os = "linux")]
 mod settings;
 #[cfg(target_os = "linux")]
 mod theme;
 use anyhow::{Context, Result, ensure};
-use browser::{Page, Store};
 use serde_json::{Value as V, json};
 #[cfg(target_os = "linux")]
 use settings::Form;
@@ -15,7 +13,6 @@ use sprintctl::{
 };
 use sprintctl::{model, preferences::Preferences};
 use std::{
-    collections::{HashMap, VecDeque},
     env, fs,
     io::{self, BufRead},
     os::unix::{fs::DirBuilderExt, net::UnixDatagram},
@@ -29,7 +26,6 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     window::WindowId,
 };
-use url::Url;
 
 type Service = &'static str;
 type Target = EventLoopWindowTarget<Msg>;
@@ -39,7 +35,7 @@ enum Msg {
     Refresh,
     Quit,
     #[cfg(target_os = "linux")]
-    Save(Option<Service>),
+    CheckAll,
     #[cfg(target_os = "linux")]
     Import(Service, sprintctl::import::Connection),
     #[cfg(target_os = "linux")]
@@ -59,26 +55,9 @@ enum Msg {
     Control(String, String),
     LaunchFailed(u64),
     #[cfg(target_os = "linux")]
-    Verified(u64, Service, Result<(), &'static str>, bool),
+    Verified(u64, Service, Result<(), &'static str>),
     Get(u64, Service, String, Sender<Reply>),
-    Loaded(u64, bool),
-    Result(u64, Reply),
-    LoginPage(u64, String, bool),
-    Continue(u64, String),
-    Checked(u64, bool),
-    Probe(u64),
     Synced(u64, Service, Reply),
-}
-struct Request {
-    page: Page,
-    url: String,
-    reply: Sender<Reply>,
-}
-struct Login {
-    page: Page,
-    id: u64,
-    service: Service,
-    checking: bool,
 }
 struct App {
     ui: Preferences,
@@ -89,16 +68,11 @@ struct App {
     profile: Profile,
     data: V,
     generation: u64,
-    seq: u64,
     busy: usize,
     feed: agents::Feed,
     polling: bool,
     #[cfg(target_os = "linux")]
     form: Option<Form>,
-    login: Option<Login>,
-    queue: VecDeque<Service>,
-    pending: HashMap<u64, Request>,
-    stores: HashMap<Service, Store>,
 }
 
 fn get(proxy: &Proxy, generation: u64, service: Service, url: &str) -> Reply {
@@ -108,13 +82,6 @@ fn get(proxy: &Proxy, generation: u64, service: Service, url: &str) -> Reply {
         .map_err(|_| OFFLINE)?;
     rx.recv_timeout(Duration::from_secs(16))
         .unwrap_or(Err(OFFLINE))
-}
-
-fn after(proxy: Proxy, seconds: u64, msg: Msg) {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(seconds));
-        let _ = proxy.send_event(msg);
-    });
 }
 
 impl App {
@@ -128,7 +95,7 @@ impl App {
         if !self.watch {
             return;
         }
-        self.data["configured"] = json!(SERVICES.iter().any(|s| !self.profile.base(s).is_empty()));
+        self.data["configured"] = json!(!self.profile.api.is_empty());
         self.data["refreshing"] = json!(self.busy > 0);
         self.data["generation"] = json!(self.generation);
         let mut next = model::dashboard(&self.data, &self.feed.value, &self.ui);
@@ -162,10 +129,6 @@ impl App {
     }
     #[cfg(target_os = "linux")]
     fn setup(&mut self, target: &Target) -> Result<()> {
-        if let Some(login) = &self.login {
-            login.page.window.set_focus();
-            return Ok(());
-        }
         if let Some(form) = &self.form {
             form.window.set_focus();
             return Ok(());
@@ -195,9 +158,6 @@ impl App {
     }
     fn reset(&mut self) {
         self.previous = V::Null;
-        self.pending.clear();
-        self.queue.clear();
-        self.login = None;
         self.generation += 1;
         self.busy = 0;
         self.polling = false;
@@ -205,84 +165,23 @@ impl App {
         self.feed.value = json!({"rows":[],"offline":[]});
         self.data = json!({"jira":{},"bitbucket":{},"jenkins":{}});
     }
-    fn store(&mut self, s: Service) -> Result<&mut Store> {
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.stores.entry(s) {
-            slot.insert(Store::new(&self.dir, s)?);
-        }
-        Ok(self.stores.get_mut(s).unwrap())
-    }
     #[cfg(target_os = "linux")]
-    fn replace(&mut self, target: &Target, next: Profile) -> Result<()> {
-        // A locked keyring must leave the working profile and WebKit sessions intact.
+    fn replace(&mut self, next: Profile) -> Result<()> {
         if next == Profile::default() {
             Profile::forget()?;
         } else if next != self.profile {
             next.save()?;
         }
         self.reset();
-        for service in SERVICES {
-            if self.profile.base(service) != next.base(service) || next == Profile::default() {
-                let path = self.dir.join(service);
-                if path.exists() {
-                    self.store(service)?.clear(target)?;
-                    self.stores.remove(service);
-                    fs::remove_dir_all(path)?;
-                }
-            }
-        }
         self.profile = next;
         self.emit();
         Ok(())
     }
     #[cfg(target_os = "linux")]
-    fn save_form(&mut self, target: &Target, selected: Option<Service>) -> Result<()> {
-        if let Some(login) = &self.login {
-            login.page.window.set_focus();
-            return Ok(());
-        }
-        let Some(form) = &self.form else {
-            return Ok(());
-        };
-        let profile = match form.draft(&self.profile, selected) {
-            Ok(p) => p,
-            Err(error) => {
-                self.notice(error);
-                return Ok(());
-            }
-        };
-        let mut login = VecDeque::new();
-        let mut check = Vec::new();
-        for service in SERVICES {
-            if selected.is_some_and(|s| s != service) || profile.base(service).is_empty() {
-                continue;
-            }
-            if profile.api.contains_key(service) {
-                check.push((service, false));
-            } else if selected.is_some()
-                || profile.base(service) != self.profile.base(service)
-                || self.profile.api.contains_key(service)
-            {
-                login.push_back(service);
-            } else {
-                // Retry a skipped or expired login without prompting signed-in users.
-                check.push((service, true));
-            }
-        }
-        self.replace(target, profile)?;
-        let form = self.form.as_ref().unwrap();
-        form.display(&self.profile, selected);
-        self.notice("Подключения сохранены");
-        for (service, sign_in_if_needed) in check {
-            self.verify(service, sign_in_if_needed);
-        }
-        self.queue = login;
-        self.next(target)
-    }
-    #[cfg(target_os = "linux")]
-    fn verify(&self, service: Service, sign_in_if_needed: bool) {
+    fn verify(&self, service: Service) {
         let Some(form) = &self.form else { return };
-        if !form.matches(&self.profile, service) || self.profile.base(service).is_empty() {
-            self.notice("Сначала сохраните параметры подключения");
+        if !self.profile.api.contains_key(service) || !form.matches(&self.profile, service) {
+            self.notice("Подключите сервис для этого адреса");
             return;
         }
         form.checking(service);
@@ -290,60 +189,15 @@ impl App {
         thread::spawn(move || {
             let result =
                 api::verify(service, &p, &|target, url| get(&proxy, g, target, url)).map(|_| ());
-            let _ = proxy.send_event(Msg::Verified(g, service, result, sign_in_if_needed));
+            let _ = proxy.send_event(Msg::Verified(g, service, result));
         });
     }
-    fn next(&mut self, target: &Target) -> Result<()> {
-        self.login = None;
-        #[cfg(target_os = "linux")]
-        if let Some(form) = &self.form {
-            form.signing_in(false);
-        }
-        if let Some(service) = self.queue.pop_front() {
-            self.seq += 1;
-            let id = self.seq;
-            let base = self.profile.base(service).to_owned();
-            let proxy = self.proxy.clone();
-            let page = self
-                .store(service)?
-                .login(target, proxy, id, service, &base)?;
-            self.login = Some(Login {
-                page,
-                id,
-                service,
-                checking: false,
-            });
-            #[cfg(target_os = "linux")]
-            if let Some(form) = &self.form {
-                form.signing_in(true);
-            }
-            after(self.proxy.clone(), 4, Msg::Probe(id));
-        } else if self.watch {
-            self.refresh();
-        }
-        Ok(())
-    }
-    fn probe(&mut self, id: u64) {
-        if let Some(login) = &mut self.login
-            && login.id == id
-            && !login.checking
-        {
-            login.checking = true;
-            let service = login.service;
-            let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
-            thread::spawn(move || {
-                let ok =
-                    api::verify(service, &p, &|target, url| get(&proxy, g, target, url)).is_ok();
-                let _ = proxy.send_event(Msg::Checked(id, ok));
-            });
-        }
-    }
     fn refresh(&mut self) {
-        if self.busy != 0 || self.login.is_some() {
+        if self.busy != 0 {
             return;
         }
         for s in SERVICES {
-            if self.profile.base(s).is_empty() {
+            if !self.profile.api.contains_key(s) {
                 continue;
             }
             let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
@@ -355,17 +209,10 @@ impl App {
         }
         self.emit();
     }
-    fn closed(&mut self, target: &Target, id: WindowId) -> Result<()> {
+    fn closed(&mut self, id: WindowId) -> Result<()> {
         #[cfg(target_os = "linux")]
         if self.form.as_ref().is_some_and(|p| p.window.id() == id) {
             self.form = None;
-        }
-        if self
-            .login
-            .as_ref()
-            .is_some_and(|l| l.page.window.id() == id)
-        {
-            self.next(target)?;
         }
         Ok(())
     }
@@ -373,9 +220,15 @@ impl App {
         match msg {
             Msg::Setup => self.setup(target)?,
             #[cfg(target_os = "linux")]
-            Msg::Save(service) => self.save_form(target, service)?,
+            Msg::CheckAll => {
+                for service in SERVICES {
+                    if self.profile.api.contains_key(service) {
+                        self.verify(service);
+                    }
+                }
+            }
             #[cfg(target_os = "linux")]
-            Msg::Import(service, connection) if self.login.is_none() && self.form.is_some() => {
+            Msg::Import(service, connection) if self.form.is_some() => {
                 let mut next = self.profile.clone();
                 if next
                     .edit(service, &connection.base, Some(connection.access))
@@ -410,10 +263,6 @@ impl App {
                         .is_some_and(|form| form.window.id() == window) =>
             {
                 let form = self.form.as_ref().unwrap();
-                if self.login.is_some() {
-                    self.notice("Завершите вход и повторите импорт");
-                    return Ok(());
-                }
                 form.signing_in(false);
                 match result {
                     Err(reason) => {
@@ -421,14 +270,14 @@ impl App {
                         self.notice(reason);
                     }
                     Ok(next) => {
-                        if let Err(e) = self.replace(target, *next) {
+                        if let Err(e) = self.replace(*next) {
                             self.form.as_ref().unwrap().import_failed(service);
                             return Err(e);
                         }
                         let form = self.form.as_ref().unwrap();
                         form.display(&self.profile, Some(service));
                         form.verified(service, Ok(()));
-                        self.notice("Подключение импортировано");
+                        self.notice("Подключение сохранено");
                         if self.watch {
                             self.refresh();
                         }
@@ -459,29 +308,29 @@ impl App {
                 }
             }
             #[cfg(target_os = "linux")]
-            Msg::Forget if self.form.is_some() && self.login.is_none() => {
-                self.replace(target, Profile::default())?;
+            Msg::Forget if self.form.is_some() => {
+                self.replace(Profile::default())?;
+                // Older versions used separate WebKit profiles. Only clear them
+                // on an explicit, confirmed reset.
+                for service in SERVICES {
+                    let path = self.dir.join(service);
+                    if path.is_dir() {
+                        fs::remove_dir_all(path)?;
+                    }
+                }
                 self.form.as_ref().unwrap().display(&self.profile, None);
                 self.notice("Подключения удалены");
             }
             #[cfg(target_os = "linux")]
             Msg::CloseForm => self.form = None,
             #[cfg(target_os = "linux")]
-            Msg::Verify(service) => self.verify(service, false),
+            Msg::Verify(service) => self.verify(service),
             #[cfg(target_os = "linux")]
-            Msg::Verified(g, s, result, sign_in_if_needed) if g == self.generation => {
+            Msg::Verified(g, s, result) if g == self.generation => {
                 if let Some(form) = &self.form
                     && form.matches(&self.profile, s)
                 {
-                    if sign_in_if_needed && result == Err(api::LOGIN) {
-                        form.pending_login(s);
-                        self.queue.push_back(s);
-                        if self.login.is_none() {
-                            self.next(target)?;
-                        }
-                    } else {
-                        form.verified(s, result);
-                    }
+                    form.verified(s, result);
                 }
             }
             Msg::LaunchFailed(g) if g == self.generation => {
@@ -559,71 +408,7 @@ impl App {
                     });
                     return Ok(());
                 }
-                self.seq += 1;
-                let id = self.seq;
-                let proxy = self.proxy.clone();
-                let page = self
-                    .store(service)?
-                    .request(target, proxy, id, url.clone())?;
-                self.pending.insert(id, Request { page, url, reply });
-                after(self.proxy.clone(), 15, Msg::Result(id, Err(OFFLINE)));
-            }
-            Msg::Loaded(id, same) => {
-                if let Some(r) = self.pending.get(&id) {
-                    if !same {
-                        self.handle(target, Msg::Result(id, Err(api::LOGIN)))?
-                    } else {
-                        browser::read_json(&r.page.view, self.proxy.clone(), id, &r.url)?
-                    }
-                }
-            }
-            Msg::Result(id, result) => {
-                if let Some(r) = self.pending.remove(&id) {
-                    let _ = r.reply.send(result);
-                }
-            }
-            Msg::Continue(id, url) => {
-                if let Some(l) = &self.login
-                    && l.id == id
-                {
-                    l.page.view.load_url(&url)?;
-                }
-            }
-            Msg::LoginPage(id, origin, finished) => {
-                if let Some(l) = &self.login
-                    && l.id == id
-                {
-                    l.page
-                        .window
-                        .set_title(&format!("Sprint · {} · {origin}", l.service));
-                    if finished
-                        && Url::parse(self.profile.base(l.service))?
-                            .origin()
-                            .ascii_serialization()
-                            == origin
-                    {
-                        self.probe(id);
-                    }
-                }
-            }
-            Msg::Probe(id) => self.probe(id),
-            Msg::Checked(id, ok) => {
-                if let Some(l) = &mut self.login
-                    && l.id == id
-                {
-                    if ok {
-                        #[cfg(target_os = "linux")]
-                        if let Some(form) = &self.form
-                            && form.matches(&self.profile, l.service)
-                        {
-                            form.verified(l.service, Ok(()));
-                        }
-                        self.next(target)?
-                    } else {
-                        l.checking = false;
-                        after(self.proxy.clone(), 6, Msg::Probe(id));
-                    }
-                }
+                let _ = reply.send(Err(api::LOGIN));
             }
             Msg::Synced(g, s, value) if g == self.generation => {
                 api::update(&mut self.data[s], value);
@@ -659,23 +444,6 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let watch = mode == "watch";
-    #[cfg(target_os = "macos")]
-    {
-        // WKWebsiteDataStore identifiers are available from macOS Sonoma onwards.
-        let version = std::process::Command::new("/usr/bin/sw_vers")
-            .arg("-productVersion")
-            .output()?;
-        if String::from_utf8_lossy(&version.stdout)
-            .split('.')
-            .next()
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or_default()
-            < 14
-        {
-            eprintln!("Для отдельных профилей Sprint требуется macOS 14 или новее.");
-            std::process::exit(1);
-        }
-    }
     let dir = dirs::data_local_dir()
         .context("data directory")?
         .join("sprintctl")
@@ -717,16 +485,11 @@ fn run() -> Result<()> {
         profile: saved.as_ref().ok().cloned().flatten().unwrap_or_default(),
         data: V::Null,
         generation: 0,
-        seq: 0,
         busy: 0,
         feed: agents::Feed::default(),
         polling: false,
         #[cfg(target_os = "linux")]
         form: None,
-        login: None,
-        queue: VecDeque::new(),
-        pending: HashMap::new(),
-        stores: HashMap::new(),
     };
     app.reset();
     if saved.is_err() {
@@ -773,15 +536,15 @@ fn run() -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 window_id,
                 ..
-            } => app.closed(target, window_id),
+            } => app.closed(window_id),
             _ => return,
         };
         if result.is_err() {
             app.notice("Не удалось сохранить подключения. Проверьте системную связку ключей.");
-            app.data["error"] = json!("Ошибка профиля или WebKit");
+            app.data["error"] = json!("Ошибка настроек Sprint");
             app.emit();
         }
-        if !app.watch && app.login.is_none() && !app.has_form() {
+        if !app.watch && !app.has_form() {
             *flow = ControlFlow::Exit;
         }
     });

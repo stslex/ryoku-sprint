@@ -1,23 +1,270 @@
 //! Explicit import of one user-selected service connection. No MCP command
-//! execution, profile discovery, browser cookies, interpolation or file includes.
+//! execution, browser cookies or shell interpolation.
+use crate::mcp;
 use crate::{
     config::{Profile, SERVICES},
     tokens::{Access, Source},
 };
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub struct Connection {
     pub base: String,
     pub access: Access,
 }
-const MISSING: &str =
-    "В файле нет токена выбранного сервиса. Выберите его JSON, TOML или отдельный файл .env.";
-const MULTIPLE: &str = "Найдено несколько подходящих записей. Выберите файл с одним подключением.";
-const WRONG_ADDRESS: &str = "Адрес в файле отличается от адреса в Sprint. Проверьте получателя.";
+const MISSING: &str = "В выбранном подключении нет токена этого сервиса.";
+const MULTIPLE: &str = "В подключении несколько токенов. Укажите нужный вручную.";
+const WRONG_ADDRESS: &str = "У подключения указано несколько разных адресов. Проверьте получателя.";
 const UNREADABLE: &str = "Не удалось прочитать конфигурацию MCP.";
 
-pub fn selected(path: &Path, service: &str, address: &str) -> Result<Connection, &'static str> {
+const TOKEN_FIELDS: [&str; 4] = [
+    "PERSONAL_TOKEN",
+    "PERSONAL_ACCESS_TOKEN",
+    "API_TOKEN",
+    "TOKEN",
+];
+
+// Only metadata and an exact locator survive discovery. Never keep an index of secrets.
+pub struct Candidate {
+    pub client: &'static str,
+    pub alias: String,
+    pub detail: String,
+    service: &'static str,
+    source: Locator,
+}
+
+enum Locator {
+    Record(PathBuf, &'static str, &'static str),
+    EnvFile(PathBuf),
+}
+
+impl Candidate {
+    pub fn select(&self, address: &str) -> Result<Connection, &'static str> {
+        match &self.source {
+            Locator::EnvFile(path) => {
+                let real = path.canonicalize().map_err(|_| UNREADABLE)?;
+                let home = dirs::home_dir()
+                    .ok_or(UNREADABLE)?
+                    .canonicalize()
+                    .map_err(|_| UNREADABLE)?;
+                if !real.starts_with(home) || !is_env(&real) {
+                    return Err(UNREADABLE);
+                }
+                selected(&real, self.service, address)
+            }
+            Locator::Record(path, group, field) => {
+                let doc = mcp::read(path).ok_or(UNREADABLE)?;
+                let server = &doc[*group][&self.alias];
+                let record = service_record(server, field, &self.service.to_ascii_uppercase());
+                // Limit the existing importer to the one selected record.
+                let one = serde_json::json!({"env": record});
+                parse(&one, self.service, address)
+            }
+        }
+    }
+}
+
+pub fn available(service: &'static str) -> Vec<Candidate> {
+    let Some(home) = dirs::home_dir() else {
+        return vec![];
+    };
+    let mut list = Vec::new();
+    for (client, path) in mcp::locations() {
+        if let Some(doc) = mcp::read(&path) {
+            list.extend(describe(&doc, service, client, &path, &home));
+        }
+    }
+    list
+}
+
+// A client can pass through variables without an explicit env table.
+fn service_record(server: &Value, field: &str, prefix: &str) -> Value {
+    let mut fields = serde_json::Map::new();
+    for suffix in TOKEN_FIELDS.into_iter().chain([
+        "URL",
+        "BASE_URL",
+        "SERVER_URL",
+        "USER",
+        "USERNAME",
+        "EMAIL",
+    ]) {
+        let key = format!("{prefix}_{suffix}");
+        if let Some(value) = server[field].get(&key).and_then(Value::as_str) {
+            fields.insert(key, Value::String(value.to_owned()));
+        } else if field == "env"
+            && TOKEN_FIELDS.contains(&suffix)
+            && server["env_vars"]
+                .as_array()
+                .is_some_and(|vars| vars.iter().any(|name| name == &key))
+        {
+            fields.insert(key.clone(), Value::String(format!("${{{key}}}")));
+        }
+    }
+    Value::Object(fields)
+}
+
+#[test]
+fn explicit_passthrough_only() {
+    let s = serde_json::json!({"env_vars":["JIRA_API_TOKEN","OTHER_TOKEN","JIRA_HOST"],"env":{"JIRA_URL":"https://example.org"}});
+    let record = service_record(&s, "env", "JIRA");
+    assert_eq!(record.as_object().unwrap().len(), 2);
+    assert_eq!(record["JIRA_API_TOKEN"], "${JIRA_API_TOKEN}");
+    assert!(
+        matches!(parse(&record,"jira","").unwrap().access.source,Source::Variable(v) if v=="JIRA_API_TOKEN")
+    );
+}
+
+fn describe(
+    doc: &Value,
+    service: &'static str,
+    client: &'static str,
+    path: &Path,
+    home: &Path,
+) -> Vec<Candidate> {
+    let mut list = Vec::new();
+    let prefix = service.to_ascii_uppercase();
+    for group in ["mcp_servers", "mcpServers", "mcp"] {
+        let Some(servers) = doc[group].as_object() else {
+            continue;
+        };
+        for (alias, server) in servers {
+            if alias.is_empty() || alias.len() > 128 || alias.chars().any(char::is_control) {
+                continue;
+            }
+            let mut add = |detail: String, source| {
+                list.push(Candidate {
+                    client,
+                    alias: alias.clone(),
+                    detail,
+                    service,
+                    source,
+                })
+            };
+            for field in ["env", "environment"] {
+                let record = service_record(server, field, &prefix);
+                if !TOKEN_FIELDS
+                    .iter()
+                    .any(|key| record[format!("{prefix}_{key}")].is_string())
+                {
+                    continue;
+                }
+                let address = ["URL", "BASE_URL", "SERVER_URL"]
+                    .iter()
+                    .find_map(|k| record[format!("{prefix}_{k}")].as_str())
+                    .and_then(|s| {
+                        let mut p = Profile::default();
+                        p.set_base(service, s.to_string());
+                        p.checked().ok().map(|p| p.base(service).to_owned())
+                    })
+                    .unwrap_or_else(|| "Адрес из настроек Sprint".into());
+                add(
+                    format!("{address} · {field}"),
+                    Locator::Record(path.to_owned(), group, field),
+                );
+            }
+            // Only display explicit file references. Never expand shell expressions,
+            // search directories or open an env file while building the list.
+            let name = alias.to_ascii_lowercase();
+            if !(name.contains(service) || name.contains("atlassian") && service != "jenkins") {
+                continue;
+            }
+            let args = server["args"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let files = args.iter().enumerate().filter_map(|(i, a)| {
+                let v = a.as_str()?;
+                if v == "--env-file" {
+                    args.get(i + 1)?.as_str()
+                } else {
+                    v.strip_prefix("--env-file=")
+                }
+            });
+            for raw in ["envFile", "env_file"]
+                .iter()
+                .filter_map(|k| server[*k].as_str())
+                .chain(files)
+            {
+                if raw.chars().any(char::is_control) || raw.contains(['$', '`', '{', '}']) {
+                    continue;
+                }
+                let file = raw
+                    .strip_prefix("~/")
+                    .map(|s| home.join(s))
+                    .unwrap_or_else(|| PathBuf::from(raw));
+                if !file.starts_with(home)
+                    || file
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    || !is_env(&file)
+                {
+                    continue;
+                }
+                add(raw.to_owned(), Locator::EnvFile(file));
+            }
+        }
+    }
+    list
+}
+
+fn is_env(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".env") || n.starts_with(".env."))
+}
+
+#[test]
+fn lists_metadata_per_service_without_opening_external_files() {
+    let doc = serde_json::json!({"mcpServers":{
+        "primary":{"environment":{"JIRA_URL":"https://example.org","JIRA_TOKEN":"example-secret"}},
+        "other":{"env":{"JIRA_TOKEN":"${JIRA_API_TOKEN}","BITBUCKET_TOKEN":"other"}},
+        "jira-cli":{"args":["--env-file","~/mock.env"]},
+        "jira-invalid":{"envFile":"~/../arbitrary.env"},
+        "jira-proxy":{"headers":{"Authorization":"Bearer ignored"}}
+    }});
+    let list = describe(
+        &doc,
+        "jira",
+        "Client",
+        Path::new("mock.json"),
+        Path::new("/test"),
+    );
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().any(|c| c.detail == "~/mock.env"));
+    assert!(
+        list.iter()
+            .any(|c| c.detail.starts_with("https://example.org"))
+    );
+    assert!(!list.iter().any(|c| c.detail.contains("secret")));
+    assert_eq!(
+        describe(
+            &doc,
+            "bitbucket",
+            "Client",
+            Path::new("mock.json"),
+            Path::new("/test")
+        )
+        .len(),
+        1
+    );
+    assert!(
+        parse(
+            &serde_json::json!({"JIRA_TOKEN":"${UNRELATED}"}),
+            "jira",
+            "https://example.org"
+        )
+        .is_err()
+    );
+    let access = parse(&doc["mcpServers"]["other"], "jira", "https://example.org")
+        .unwrap()
+        .access;
+    assert!(matches!(access.source,Source::Variable(var) if var=="JIRA_API_TOKEN"));
+}
+
+fn selected(path: &Path, service: &str, address: &str) -> Result<Connection, &'static str> {
     let info = fs::metadata(path).map_err(|_| UNREADABLE)?;
     if !info.is_file() || info.len() > 4_000_000 {
         return Err(UNREADABLE);
@@ -28,11 +275,7 @@ pub fn selected(path: &Path, service: &str, address: &str) -> Result<Connection,
 }
 
 fn decode(path: &Path, input: &str, service: &str) -> Result<Value, &'static str> {
-    let doc = if path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.ends_with(".env") || n.starts_with(".env."))
-    {
+    let doc = if is_env(path) {
         let mut map = serde_json::Map::new();
         let prefix = format!("{}_", service.to_ascii_uppercase());
         for line in input
@@ -96,18 +339,21 @@ fn parse(doc: &Value, service: &str, address: &str) -> Result<Connection, &'stat
         };
         // A server's generic Authorization header authenticates the MCP server,
         // not necessarily the service. Only accept service-specific fields.
-        for key in [
-            "PERSONAL_TOKEN",
-            "PERSONAL_ACCESS_TOKEN",
-            "API_TOKEN",
-            "TOKEN",
-        ] {
+        for key in TOKEN_FIELDS {
             let Some(secret) = field(key) else { continue };
-            if is_reference(secret) {
-                return Err(
-                    "Указана ссылка на секрет. Используйте режим «Переменная» или вставьте токен вручную.",
-                );
-            }
+            let source = if let Some(var) = mcp::reference(secret) {
+                if !TOKEN_FIELDS
+                    .iter()
+                    .any(|key| var == format!("{prefix}_{key}"))
+                {
+                    return Err("Для этой переменной укажите API-токен вручную.");
+                }
+                Source::Variable(var.into())
+            } else if is_reference(secret) {
+                return Err("Ссылка на секрет не поддерживается. Введите токен вручную.");
+            } else {
+                Source::Token(secret.to_owned())
+            };
             if result.is_some() {
                 return Err(MULTIPLE);
             }
@@ -118,11 +364,7 @@ fn parse(doc: &Value, service: &str, address: &str) -> Result<Connection, &'stat
                     .map(|p| p.base(service).to_owned())
                     .map_err(|_| "Укажите HTTPS-адрес сервиса и повторите импорт.")
             };
-            let mut base = if address.trim().is_empty() {
-                None
-            } else {
-                Some(normalize(address)?)
-            };
+            let mut base = None;
             for url in ["URL", "BASE_URL", "SERVER_URL"]
                 .into_iter()
                 .filter_map(field)
@@ -132,6 +374,9 @@ fn parse(doc: &Value, service: &str, address: &str) -> Result<Connection, &'stat
                     return Err(WRONG_ADDRESS);
                 }
                 base = Some(target);
+            }
+            if base.is_none() && !address.trim().is_empty() {
+                base = Some(normalize(address)?);
             }
             let base =
                 base.ok_or("В файле нет адреса. Укажите адрес сервиса и повторите импорт.")?;
@@ -148,7 +393,7 @@ fn parse(doc: &Value, service: &str, address: &str) -> Result<Connection, &'stat
             }
             let access = Access {
                 username: username.to_owned(),
-                source: Source::Token(secret.to_owned()),
+                source,
             };
             if !access.valid(service) {
                 return Err("Проверьте токен и логин в конфигурации. Для Jenkins нужен логин.");
@@ -210,11 +455,15 @@ fn explicit_service_and_target_only() {
     let c = parse(&doc, "jira", "").unwrap();
     assert_eq!(c.base, "https://example.org/jira");
     assert!(matches!(c.access.source, Source::Token(ref s) if s=="fixture"));
-    assert!(parse(&doc, "jira", "https://other.invalid").is_err());
+    assert_eq!(
+        parse(&doc, "jira", "https://other.invalid").unwrap().base,
+        "https://example.org/jira"
+    );
+    assert!(parse(&json!({"JIRA_TOKEN":"sample","JIRA_URL":"https://example.org","JIRA_BASE_URL":"https://other.invalid"}),"jira","").is_err());
     assert!(parse(&doc, "jenkins", "https://example.org").is_err());
     assert!(
         parse(
-            &json!({"JIRA_API_TOKEN":"${VAR}"}),
+            &json!({"JIRA_API_TOKEN":"$(cmd)"}),
             "jira",
             "https://example.org"
         )

@@ -35,9 +35,10 @@ pub fn css() -> String {
     let muted = role("onSurfaceVariant", "#bbbbbb");
     let accent = role("primary", "#dedede");
     let ink = role("onPrimary", "#181818");
-    // All selectors are scoped so WebKit and the system file picker keep their themes.
+    // Scope the theme to Sprint windows.
     let rules = r#"
 & { background: $bg; color: $fg; font: 14px "Geologica", "Inter", sans-serif; }
+window& { background:$raised; border: 1px solid alpha($fg,.24); padding:12px; }
 & label { color: inherit; }
 & .dim-label { color: alpha($muted,.82); opacity: 1; }
 & .title { font: 600 29px "Fraunces", serif; letter-spacing: -0.5px; }

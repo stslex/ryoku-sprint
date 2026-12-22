@@ -1,6 +1,6 @@
 [package]
 name = "sprintctl"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -16,7 +16,6 @@ toml = "0.8"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 url = "2"
 tao = { version = "0.35", default-features = false, features = ["rwh_06", "x11"] }
-wry = "0.55"
 
 [profile.dev]
 debug = 0
@@ -30,4 +29,3 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
-uuid = { version = "1", features = ["v4"] }

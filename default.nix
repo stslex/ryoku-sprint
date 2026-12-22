@@ -4,7 +4,7 @@
 
 pkgs.rustPlatform.buildRustPackage {
   pname = "sprintctl";
-  version = "0.5.0";
+  version = "0.6.0";
   src = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [
@@ -20,12 +20,9 @@ pkgs.rustPlatform.buildRustPackage {
     wrapGAppsHook3
   ];
   buildInputs = with pkgs; [
-    webkitgtk_4_1
     gtk3
     glib-networking
-    libsoup_3
     dbus
-    gst_all_1.gst-plugins-base
   ];
   postInstall = ''
     mkdir -p "$out/share/applications" "$out/share/ryoku"

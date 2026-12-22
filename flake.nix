@@ -20,10 +20,13 @@
       checks = eachLinux (system: {
         inherit (self.packages.${system}) sprintctl;
       });
-      homeManagerModules.default = { pkgs, ... }: {
-        home.packages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.sprintctl ];
-        home.file.".local/bin/sprintctl".source =
-          "${self.packages.${pkgs.stdenv.hostPlatform.system}.sprintctl}/bin/sprintctl";
+      homeManagerModules.default = { pkgs, ... }: let
+        package = self.packages.${pkgs.stdenv.hostPlatform.system}.sprintctl;
+      in {
+        home.packages = [ package ];
+        home.file.".local/bin/sprintctl".source = "${package}/bin/sprintctl";
+        xdg.dataFile."applications/sprintctl.desktop".source =
+          "${package}/share/applications/sprintctl.desktop";
       };
     };
 }
