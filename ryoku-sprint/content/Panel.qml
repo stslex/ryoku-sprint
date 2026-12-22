@@ -19,14 +19,23 @@ Item {
     readonly property var issues: service?.issues || []
     readonly property var prs: service?.pulls || []
     readonly property var agents: service?.agents || []
+    readonly property var options: service?.options || ({})
+    readonly property bool canBrowse: ready || !!service?.showAgents
+    readonly property bool onboarding: !ready && tab !== 2
+    property int pageSize: 8
     property int tab: 0
     property bool showDone: false
     property string expanded: ""
     readonly property var sections: {
         if (tab === 1)
             return split(prs, p => p.attention, "Требуют внимания", "Открытые");
-        if (tab === 2)
-            return split(agents, a => a.live, "Запущены", "Последние");
+        if (tab === 2) {
+            if (options.showAgentState === false) return agents.length ? [{label:"Сессии", rows:agents}] : [];
+            return [["waiting","Ждут ответа"],["running","В работе"],["unread","Непрочитанные"],
+                ["ready","Готовы к разбору"],["failed","Прерваны и ошибки"],["read","Просмотрены"],
+                ["unknown","Без сигнала о состоянии"],["archived","В архиве"]]
+                .map(([group,label])=>({group,label,rows:agents.filter(a=>a.state===group)})).filter(s=>s.rows.length);
+        }
         return [["active", "В работе"], ["blocked", "Заблокированы"], ["review", "На ревью"],
                 ["todo", "В очереди"], ["done", "Готово"]].map(([group, label]) => ({
                     label, group, rows: issues.filter(i => i.group === group)
@@ -39,6 +48,7 @@ Item {
                 + (source.synced ? " · данные на " + service.timeOf(source.synced) : ""));
         }
         if (service?.snapshot.error) messages.push(service.snapshot.error);
+        if (service?.launchError) messages.push(service.launchError);
         if (service?.failed) messages.push("Не удалось запустить sprintctl");
         if (tab === 2 && service?.feed.offline.length)
             messages.push("Нет связи · " + service.feed.offline.join(", "));
@@ -49,7 +59,12 @@ Item {
                 {label: second, rows: data.filter(i => !predicate(i))}].filter(section => section.rows.length);
     }
     function state(a) {
-        const names = { active: "Работает", running: "Работает", queued: "В очереди",
+        if (options.showAgentState === false) return "";
+        if (a.raw === "waitingOnApproval") return "Ждёт подтверждения";
+        if (a.raw === "queued") return "В очереди";
+        const names = { waiting:"Ждёт ответа", ready:"Готов к разбору", read:"Просмотрен",
+            unread:"Не прочитан", archived:"В архиве", unknown:"Статус неизвестен",
+            active: "Работает", running: "Работает", queued: "В очереди",
             done: "Завершён", idle: "Свободен", failed: "Ошибка", systemError: "Ошибка",
             interrupted: "Прерван", cancelled: "Отменён", waitingOnApproval: "Ждёт подтверждения",
             waitingOnUserInput: "Ждёт ответа" };
@@ -63,15 +78,43 @@ Item {
         service?.setup();
         pluginApi?.closePanel();
     }
-    onServiceChanged: if (!service?.showAgents && tab === 2) tab = 0
-    onActiveChanged: if (active) service?.poll()
+    function choose(index) {
+        tab = index;
+        service?.select(index);
+    }
+    function restoreTab() {
+        if (service && service.noticeTab >= 0) {
+            tab = service.noticeTab === 2 && !service.showAgents ? 0 : service.noticeTab;
+            return;
+        }
+        const last = service?.lastTab || 0;
+        tab = options.rememberTab === false || (last === 2 && !service?.showAgents) ? 0 : last;
+    }
+    Component.onCompleted: restoreTab()
+    Connections {
+        target: root.service || null
+        function onLastTabChanged() { if (root.active) root.tab = root.service.lastTab; }
+        function onNoticeTabChanged() { if (root.active && root.service.noticeTab >= 0) root.restoreTab(); }
+        function onShowAgentsChanged() { if (!root.service.showAgents && root.tab === 2) root.choose(0); }
+    }
+    onActiveChanged: {
+        if (active) { restoreTab(); service?.poll(); }
+        else if (service) service.noticeTab = -1;
+    }
     onTabChanged: {
         expanded = "";
+        pageSize = 8;
         list.contentY = 0;
+        if (active && options.animateTabs !== false) slide.restart();
         if (tab === 2) service?.poll();
     }
     implicitWidth: widthBudget
     implicitHeight: body.implicitHeight + 24 * s
+    ParallelAnimation {
+        id: slide
+        NumberAnimation { target: list; property:"opacity"; from:0.35; to:1; duration:160; easing.type:Easing.OutCubic }
+        NumberAnimation { target: shift; property:"y"; from:8*root.s; to:0; duration:190; easing.type:Easing.OutCubic }
+    }
 
     component Mono: Text {
         color: Theme.faint
@@ -104,6 +147,20 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: root.open(parent.url)
+        }
+    }
+    component Action: Mono {
+        required property string verb
+        required property string identity
+        color: hit.containsMouse ? Theme.bright : Theme.accent
+        font.weight: Font.DemiBold
+        MouseArea {
+            id: hit
+            anchors.fill: parent
+            anchors.margins: -4 * root.s
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.service.session(parent.verb, parent.identity)
         }
     }
 
@@ -182,7 +239,8 @@ Item {
                 anchors.left: parent.left
                 anchors.right: progress.left
                 anchors.rightMargin: 10 * root.s
-                text: root.ready ? root.jira.names?.join(" · ") || "Мой спринт" : "Подключите сервисы"
+                text: root.onboarding ? "Подключите сервисы" : root.tab === 2 ? "Агенты" :
+                    root.tab === 1 ? "Мои PR" : root.jira.names?.join(" · ") || "Мой спринт"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: Theme.bright
@@ -194,13 +252,15 @@ Item {
                 id: progress
                 anchors.right: parent.right
                 anchors.baseline: title.baseline
-                text: root.jira.synced ? root.service.done + " / " + root.issues.length + " готово" : ""
+                text: root.tab === 2 ? root.service.live + " активных" : root.tab === 1 && root.ready ?
+                    (root.service.snapshot.attention || 0) + " требуют внимания" :
+                    root.jira.synced ? root.service.done + " / " + root.issues.length + " готово" : ""
                 color: Theme.accent
                 font.pixelSize: 11 * root.s
             }
         }
         Rectangle {
-            visible: root.issues.length > 0
+            visible: root.tab === 0 && root.issues.length > 0 && root.options.showDone !== false
             width: parent.width
             height: 4 * root.s
             color: Theme.hair
@@ -219,7 +279,7 @@ Item {
             color: Theme.accent
         }
         Text {
-            visible: !root.ready
+            visible: root.onboarding
             width: parent.width
             text: "Задачи из Jira, ваши PR в Bitbucket и сборки Jenkins. Укажите адреса и войдите в каждый сервис в окне Sprint."
             color: Theme.dim
@@ -229,7 +289,7 @@ Item {
             lineHeight: 1.24
         }
         Rectangle {
-            visible: !root.ready
+            visible: root.onboarding
             width: parent.width
             height: 36 * root.s
             radius: 5 * root.s
@@ -252,7 +312,7 @@ Item {
             }
         }
         Item {
-            visible: root.ready
+            visible: root.canBrowse
             width: parent.width
             height: 30 * root.s
             Line { anchors.bottom: parent.bottom }
@@ -293,17 +353,17 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.tab = choice.index
+                            onClicked: root.choose(choice.index)
                         }
                     }
                 }
             }
         }
         Text {
-            visible: root.ready && !root.sections.length
+            visible: !root.onboarding && !root.sections.length
             width: parent.width
             text: {
-                if (root.tab === 2) return "Нет агентов, связанных с рабочими задачами.";
+                if (root.tab === 2) return "Нет сессий с выбранными фильтрами.";
                 const synced = root.tab === 0 ? root.jira.synced : root.bb.synced;
                 if (!synced) return root.service?.refreshing ? "Загрузка…" : "Проверьте подключение в настройках Sprint.";
                 return root.tab === 0 ? "В открытых спринтах нет задач на вас." : "Нет открытых PR.";
@@ -317,6 +377,7 @@ Item {
         }
         Flickable {
             id: list
+            transform: Translate { id: shift }
             visible: root.sections.length > 0
             width: parent.width
             contentWidth: width
@@ -362,12 +423,25 @@ Item {
                             }
                         }
                         Repeater {
-                            model: block.done && !root.showDone ? [] : block.modelData.rows
+                            model: block.done && !root.showDone ? [] : root.tab === 2 ?
+                                block.modelData.rows.slice(0, root.pageSize) : block.modelData.rows
                             delegate: Entry {
                                 required property var modelData
                                 dataRow: modelData
                                 identity: modelData.url || modelData.identity
                                 width: block.width
+                            }
+                        }
+                        Mono {
+                            visible: root.tab === 2 && block.modelData.rows.length > root.pageSize
+                            text: "ЕЩЁ  ·  " + Math.max(0, block.modelData.rows.length - root.pageSize)
+                            color: Theme.accent
+                            height: 24 * root.s
+                            verticalAlignment: Text.AlignVCenter
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.pageSize += 12
                             }
                         }
                     }
@@ -397,13 +471,20 @@ Item {
         readonly property var workers: (dataRow.workers || []).map(i => root.agents[i]).filter(Boolean)
         readonly property bool prominent: task ? (dataRow.group === "active" || dataRow.group === "blocked")
                                               : pr ? !!dataRow.attention : !!dataRow.live
-        height: header.height + more.height
+        readonly property var childrenRows: dataRow.children || []
+        height: header.height + more.height + thread.height
+        function toggle() { root.expanded = expanded ? "" : identity; }
         function subtitle() {
-            if (agent) return [dataRow.phase, dataRow.project, dataRow.inferred ? "по ветке" : ""].filter(Boolean).join(" · ");
+            if (agent) return [root.state(dataRow), dataRow.nickname, dataRow.project, dataRow.model, dataRow.activity,
+                dataRow.nested ? "↳ " + (dataRow.parentTitle || (dataRow.client === "routes" ? "Agent Routes" : "Подагент")) : "",
+                dataRow.inferred ? "по ветке" : ""].filter(Boolean).join(" · ");
             const parts = [dataRow.status];
+            if (childrenRows.length) parts.push("Подзадач " + childrenRows.length);
+            if (dataRow.parent) parts.push("↳ " + dataRow.parent);
             if (pr) {
                 parts.push("✓ " + dataRow.approved + "/" + dataRow.reviewers);
                 if (dataRow.ci) parts.push("CI · " + dataRow.ci.status);
+                else if (expanded) parts.push("CI · нет данных");
                 if (dataRow.tasks) parts.push("Открыто замечаний " + dataRow.tasks);
             } else {
                 for (const p of linkedPrs) parts.push("PR " + p.id + " · " + p.status);
@@ -433,7 +514,11 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.expanded = entry.expanded ? "" : entry.identity
+                onClicked: {
+                    if (entry.agent && entry.dataRow.open) {
+                        root.service.session("open",entry.identity);
+                    } else entry.toggle();
+                }
             }
             Column {
                 x: 2 * root.s
@@ -442,14 +527,15 @@ Item {
                 spacing: 2 * root.s
                 Mono {
                     width: parent.width
-                    text: entry.agent ? entry.dataRow.keys[0] || "—" : entry.dataRow.id
+                    text: entry.agent ? entry.dataRow.keys[0] || entry.dataRow.name : entry.dataRow.id
                     color: entry.prominent ? Theme.accent : Theme.bright
                     font.pixelSize: 11.5 * root.s
                     font.weight: Font.Medium
                 }
                 Mono {
                     width: parent.width
-                    text: entry.pr ? entry.dataRow.repo : entry.agent ? entry.dataRow.name
+                    text: entry.pr ? entry.dataRow.repo : entry.agent ? (entry.dataRow.keys.length ?
+                        entry.dataRow.name : entry.dataRow.updated ? root.service.timeOf(entry.dataRow.updated) : "")
                         : entry.workers.some(a => a.live) ? "● LIVE" : entry.linkedPrs.length ? "PR" : ""
                     color: entry.workers.some(a => a.live) ? Theme.accent : Theme.faint
                     font.pixelSize: 9.5 * root.s
@@ -463,7 +549,7 @@ Item {
                 spacing: 2 * root.s
                 Text {
                     width: parent.width
-                    text: entry.agent ? root.state(entry.dataRow) + (entry.dataRow.count > 1 ? " ×" + entry.dataRow.count : "") : entry.dataRow.title
+                    text: entry.agent ? (entry.dataRow.nested ? "↳ " : "") + (entry.dataRow.title || entry.dataRow.name) : entry.dataRow.title
                     textFormat: Text.PlainText
                     color: Theme.bright
                     font.family: Theme.font
@@ -487,19 +573,35 @@ Item {
                 color: go.containsMouse ? Theme.accent : Theme.faint
                 MouseArea {
                     id: go
-                    enabled: !entry.agent
                     anchors.fill: parent
                     anchors.margins: -6 * root.s
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.open(entry.dataRow.url)
+                    onClicked: entry.agent ? entry.toggle() : root.open(entry.dataRow.url)
+                }
+            }
+        }
+        Column {
+            id: thread
+            width: parent.width - 92 * root.s
+            x: 89 * root.s
+            y: header.height
+            height: implicitHeight
+            Repeater {
+                model: entry.dataRow.merged && !entry.expanded ? [] : entry.childrenRows
+                delegate: Link {
+                    required property var modelData
+                    width: thread.width
+                    height: 21 * root.s
+                    url: modelData.url
+                    text: "↳ " + modelData.id + " · " + modelData.status + " · " + modelData.title
                 }
             }
         }
         Column {
             id: more
             x: 89 * root.s
-            y: header.height
+            y: header.height + thread.height
             width: Math.max(0, parent.width - x - 6 * root.s)
             height: entry.expanded ? implicitHeight : 0
             spacing: 7 * root.s
@@ -511,9 +613,30 @@ Item {
                 visible: !entry.task
                 text: entry.pr ? entry.dataRow.branch + " → " + entry.dataRow.target
                         + "\nКомментариев " + entry.dataRow.comments
-                    : entry.agent ? (entry.dataRow.inferred ? "Текущая ветка · " : "")
-                        + (entry.dataRow.branch || entry.dataRow.keys.join(", ") || "Ветка не определена") : ""
+                    : entry.agent ? [entry.dataRow.open ? entry.dataRow.open + " ↗" : "",
+                        entry.dataRow.branch, entry.dataRow.phase, entry.dataRow.effort, entry.dataRow.backend,
+                        entry.dataRow.steps ? "Шагов " + entry.dataRow.steps : "",
+                        entry.dataRow.tokens ? "Токенов " + entry.dataRow.tokens : "",
+                        entry.dataRow.size ? "Контекст " + entry.dataRow.used + " / " + entry.dataRow.size : "",
+                        entry.dataRow.elapsed ? "Время " + Math.floor(entry.dataRow.elapsed) + " с" : "",
+                        entry.dataRow.updated ? root.service.timeOf(entry.dataRow.updated) : ""
+                    ].filter(Boolean).join(" · ") : ""
                 wrapMode: Text.Wrap
+            }
+            Row {
+                spacing: 18 * root.s
+                visible: entry.agent && !entry.dataRow.live
+                Action {
+                    identity: entry.identity
+                    visible: entry.dataRow.state !== "archived"
+                    text: entry.dataRow.state === "read" ? "НЕ ПРОЧИТАНО" : "ПРОЧИТАНО"
+                    verb: entry.dataRow.state === "read" ? "unread" : "read"
+                }
+                Action {
+                    identity: entry.identity
+                    text: entry.dataRow.state === "archived" ? "ВЕРНУТЬ" : "В АРХИВ"
+                    verb: entry.dataRow.state === "archived" ? "restore" : "archived"
+                }
             }
             Repeater {
                 model: entry.linkedPrs
@@ -525,7 +648,7 @@ Item {
                 }
             }
             Repeater {
-                model: (entry.dataRow.issues || []).map(i => root.issues[i]).filter(Boolean)
+                model: entry.dataRow.issueLinks || (entry.dataRow.issues || []).map(i => root.issues[i]).filter(Boolean)
                 delegate: Link {
                     required property var modelData
                     width: more.width

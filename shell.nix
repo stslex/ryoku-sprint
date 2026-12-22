@@ -1,4 +1,6 @@
-{ pkgs ? import <nixpkgs> { } }:
+{
+  pkgs ? import <nixpkgs> { },
+}:
 pkgs.mkShell {
   nativeBuildInputs = with pkgs; [
     cargo
@@ -6,6 +8,7 @@ pkgs.mkShell {
     rustfmt
     clippy
     pkg-config
+    sqlite
     patchelf
   ];
   buildInputs = with pkgs; [

@@ -63,7 +63,27 @@ fn sprint_name(s: &V) -> Option<&str> {
     None
 }
 
+fn assigned(me: &V, user: &V) -> bool {
+    for key in ["accountId", "key", "name"] {
+        if let (Some(a), Some(b)) = (me[key].as_str(), user[key].as_str())
+            && !a.is_empty()
+            && !b.is_empty()
+        {
+            return if key == "name" {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            };
+        }
+    }
+    false
+}
+
 fn jira(base: &str, get: &Get) -> Reply {
+    let me = get(&format!("{base}/rest/api/2/myself"))?;
+    if !assigned(&me, &me) {
+        return Err(LOGIN);
+    }
     let mut rows = vec![];
     let mut names = vec![];
     let field_list = get(&format!("{base}/rest/api/2/field")).unwrap_or_default();
@@ -80,9 +100,11 @@ fn jira(base: &str, get: &Get) -> Reply {
             id.strip_prefix("customfield_")
                 .is_some_and(|s| s.parse::<u64>().is_ok())
         });
-    let fields = sprint
-        .map(|name| format!("summary,status,{name}"))
-        .unwrap_or_else(|| "summary,status".into());
+    let mut fields = String::from("summary,status,assignee,parent,issuetype");
+    if let Some(name) = sprint {
+        fields.push(',');
+        fields.push_str(name);
+    }
     let mut offset = 0;
     loop {
         let page = get(&query(
@@ -98,6 +120,9 @@ fn jira(base: &str, get: &Get) -> Reply {
         let items = page["issues"].as_array().ok_or(INVALID)?;
         for item in items {
             let f = &item["fields"];
+            if !assigned(&me, &f["assignee"]) {
+                continue;
+            }
             let id = item["key"].as_str().ok_or(INVALID)?;
             if rows.iter().any(|r: &V| r["id"] == id) {
                 continue;
@@ -109,8 +134,15 @@ fn jira(base: &str, get: &Get) -> Reply {
                     }
                 }
             }
+            let subtask = f["issuetype"]["subtask"] == true;
+            let parent = if subtask {
+                f["parent"]["key"].as_str().unwrap_or("")
+            } else {
+                ""
+            };
             rows.push(
                 json!({"id":id,"title":f["summary"],"status":f["status"]["name"],
+                "parent":parent,"subtask":subtask,
                 "group":group(&f["status"]),"url":format!("{base}/browse/{id}")}),
             );
         }
@@ -172,7 +204,7 @@ fn pull(p: &V, base: &str) -> Reply {
             "overview",
         ]);
     Ok(
-        json!({"id":format!("#{number}"),"title":title,"status":status,"url":url.as_str(),"attention":conflict||changes||tasks>0,
+        json!({"id":format!("#{number}"),"title":title,"draft":p["draft"]==true,"status":status,"url":url.as_str(),"attention":conflict||changes||tasks>0,
         "repo":slug,"approved":approved,"reviewers":reviewer.len(),"tasks":tasks,"comments":props["commentCount"].as_u64().unwrap_or(0),
         "branch":branch,"target":p["toRef"]["displayId"],"keys":keys(&format!("{branch} {title}"))}),
     )
@@ -199,10 +231,7 @@ fn build_url(base: &str, link: &str) -> Option<String> {
 }
 fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
     let sha = p["fromRef"]["latestCommit"].as_str()?;
-    if profile.jenkins.is_empty()
-        || !(7..=64).contains(&sha.len())
-        || !sha.bytes().all(|c| c.is_ascii_hexdigit())
-    {
+    if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let summary = get(&format!(
@@ -210,13 +239,39 @@ fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
         profile.bitbucket
     ))
     .ok()?;
-    let item = summary["values"]
-        .as_array()?
+    let checks = summary["values"].as_array()?;
+    // Drop earlier attempts of the same check before ranking competing checks.
+    let b = checks
         .iter()
-        .filter_map(|b| Some((b, build_url(&profile.jenkins, b["url"].as_str()?)?)))
-        .max_by_key(|(b, _)| b["dateAdded"].as_u64())?;
-    let (b, url) = item;
-    let details = get(&format!("{url}/api/json?tree=building,result")).unwrap_or_default();
+        .filter(|b| {
+            let Some(key) = b["key"].as_str().filter(|k| !k.is_empty()) else {
+                return true;
+            };
+            !checks.iter().any(|other| {
+                other["key"] == key && other["dateAdded"].as_u64() > b["dateAdded"].as_u64()
+            })
+        })
+        .max_by_key(|b| {
+            let jenkins = b["url"]
+                .as_str()
+                .and_then(|u| build_url(&profile.jenkins, u))
+                .is_some();
+            let severity = match b["state"].as_str() {
+                Some("FAILED" | "FAILURE" | "UNSTABLE") => 2,
+                Some("INPROGRESS") => 1,
+                _ => 0,
+            };
+            (jenkins, severity, b["dateAdded"].as_u64())
+        })?;
+    let url = b["url"]
+        .as_str()
+        .and_then(|link| build_url(&profile.jenkins, link))
+        .unwrap_or_default();
+    let details = if url.is_empty() {
+        V::Null
+    } else {
+        get(&format!("{url}/api/json?tree=building,result")).unwrap_or_default()
+    };
     let result = if details["building"] == true {
         "INPROGRESS"
     } else {
@@ -233,7 +288,22 @@ fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
         "ABORTED" | "CANCELLED" => "Отменено",
         _ => "Нет статуса",
     };
-    Some(json!({"url":url,"status":label,"failed":matches!(result,"FAILURE"|"FAILED"|"UNSTABLE")}))
+    let state = match result {
+        "SUCCESS" | "SUCCESSFUL" => "success",
+        "FAILURE" | "FAILED" | "UNSTABLE" => "failed",
+        "INPROGRESS" => "running",
+        "ABORTED" | "CANCELLED" => "cancelled",
+        _ => "unknown",
+    };
+    let build_key = if url.is_empty() {
+        b["key"].as_str().unwrap_or("")
+    } else {
+        &url
+    };
+    Some(
+        json!({"url":url,"status":label,"state":state,"failed":state=="failed",
+        "id":format!("{sha}-{build_key}")}),
+    )
 }
 fn pulls(profile: &Profile, get: &Get) -> Reply {
     let mut offset = 0;
@@ -337,10 +407,11 @@ mod tests {
     #[test]
     fn sprint_pages() {
         let result=jira("https://example.org",&|url|{
+            if url.ends_with("/myself"){return Ok(json!({"key":"mine"}));}
             if url.ends_with("/field"){return Ok(json!([{"id":"customfield_1","name":"Sprint"}]));}
             assert!(url.contains("openSprints") && url.contains("currentUser"));
             let id=if url.contains("startAt=0"){"T-1"}else{"T-2"};
-            Ok(json!({"total":2,"issues":[{"key":id,"fields":{"customfield_1":["Sprint[state=ACTIVE,name=Week]"]}}]}))
+            Ok(json!({"total":2,"issues":[{"key":id,"fields":{"assignee":{"key":"mine"},"customfield_1":["Sprint[state=ACTIVE,name=Week]"]}}]}))
         }).unwrap();
         assert_eq!(result["rows"].as_array().unwrap().len(), 2);
         assert_eq!(result["names"], json!(["Week"]));
@@ -348,11 +419,77 @@ mod tests {
     #[test]
     fn no_partial() {
         assert!(
-            jira("https://example.org", &|_| Ok(
-                json!({"total":1,"issues":[]})
-            ))
+            jira("https://example.org", &|url| if url.ends_with("/myself") {
+                Ok(json!({"name":"me"}))
+            } else {
+                Ok(json!({"total":1,"issues":[]}))
+            })
             .is_err()
         );
+    }
+    #[test]
+    fn reporter_and_parent_are_not_assignees() {
+        let rows=jira("https://example.org",&|url|{
+            if url.ends_with("/myself"){return Ok(json!({"key":"mine","name":"me"}));}
+            if url.ends_with("/field"){return Ok(json!([]));}
+            Ok(json!({"total":4,"issues":[
+                {"key":"A-1","fields":{"reporter":{"key":"mine"},"assignee":{"key":"other","name":"me"}}},
+                {"key":"A-2","fields":{"reporter":{"key":"mine"},"assignee":null}},
+                {"key":"A-3","fields":{"assignee":{"displayName":"me"}}},
+                {"key":"A-4","fields":{"assignee":{"key":"mine"},"parent":{"key":"A-1"},"issuetype":{"subtask":true}}}
+            ]}))
+        }).unwrap();
+        assert_eq!(rows["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["rows"][0]["id"], "A-4");
+        assert_eq!(rows["rows"][0]["parent"], "A-1");
+    }
+    #[test]
+    fn jenkins_build_survives_other_checks_and_timestamp_changes() {
+        let p = Profile {
+            jenkins: "https://ci.example.org".into(),
+            ..Default::default()
+        };
+        let sample = |date| {
+            build(&p,&json!({"fromRef":{"latestCommit":"abcdef123"}}),&|u|{
+            if u.contains("build-status"){return Ok(json!({"values":[
+                {"url":"https://ci.example.org/job/test/42","dateAdded":date,"state":"FAILED"},
+                {"url":"https://other.example.org","dateAdded":42,"state":"SUCCESSFUL"}
+            ]}));}
+            assert!(u.starts_with("https://ci.example.org/job/test/42/api/json"));
+            Ok(json!({"result":"FAILURE"}))
+        }).unwrap()
+        };
+        assert_eq!(sample(1)["state"], "failed");
+        assert_eq!(sample(1)["id"], sample(2)["id"]);
+    }
+    #[test]
+    fn successful_rerun_replaces_failure() {
+        let ci = build(
+            &Profile::default(),
+            &json!({"fromRef":{"latestCommit":"abcdef123"}}),
+            &|_| {
+                Ok(
+                    json!({"values":[{"key":"build","state":"FAILED","dateAdded":1},
+            {"key":"build","state":"SUCCESSFUL","dateAdded":2}]}),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(ci["state"], "success");
+    }
+    #[test]
+    fn ci_without_jenkins() {
+        let ci = build(
+            &Profile::default(),
+            &json!({"fromRef":{"latestCommit":"abcdef123"}}),
+            &|url| {
+                assert!(url.contains("/rest/build-status/"));
+                Ok(json!({"values":[{"state":"INPROGRESS","url":"https://external.example.org"}]}))
+            },
+        )
+        .unwrap();
+        assert_eq!(ci["state"], "running");
+        assert_eq!(ci["url"], "");
     }
     #[test]
     fn pulls_and_ci() {

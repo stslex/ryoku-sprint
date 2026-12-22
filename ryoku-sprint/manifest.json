@@ -1,7 +1,7 @@
 {
   "id": "ryoku-sprint",
   "name": "Sprint",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "stslex <stslex@users.noreply.github.com>",
   "description": "My open sprint issues, pull request reviews and branch-linked agent activity.",
   "license": "MIT",
@@ -21,11 +21,6 @@
     "label": "Sprint",
     "icon": "checklist"
   },
-  "dependencies": {"commands": ["sprintctl", "xdg-open"]},
-  "metadata": {
-    "settings": [
-      {"key":"refreshMinutes","type":"int","label":"Обновлять каждые N минут","group":"Данные","default":3,"min":1,"max":30},
-      {"key":"showAgents","type":"toggle","label":"Показывать агентов","group":"Данные","default":true}
-    ]
-  }
+  "dependencies": {"commands": ["sprintctl", "xdg-open", "notify-send"]},
+  "metadata": {"settings": []}
 }

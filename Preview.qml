@@ -49,11 +49,13 @@ ShellRoot {
                 ]}
             };
             sample.feed = {offline:[],rows:[
-                {identity:"a",name:"Codex",keys:["MOB-804"],state:"active",live:true,branch:"feature/MOB-804-search",project:"mobile"},
-                {identity:"b",name:"Agent Routes",keys:["MOB-829"],state:"waitingOnApproval",live:true,branch:"build/MOB-829",project:"mobile"},
-                {identity:"c",name:"Codex",keys:["MOB-855"],state:"idle",live:false,branch:"feature/MOB-855-reminders",project:"calendar"}
+                {identity:"a",name:"Codex",keys:["MOB-804"],title:"Проверка поиска",state:"running",open:"Открыть чат",live:true,branch:"feature/MOB-804-search",project:"mobile"},
+                {identity:"b",name:"Agent Routes",keys:["MOB-829"],title:"Проверить сборку",state:"waiting",nested:true,client:"routes",live:true,branch:"build/MOB-829",project:"mobile"},
+                {identity:"c",name:"Codex",keys:["MOB-855"],title:"Анализ падения при входе",state:"unread",live:false,branch:"feature/MOB-855-reminders",project:"calendar"}
             ]};
             sample.jira.rows[0].workers = [0];
+            sample.jira.rows[0].children = [{id:"MOB-901", title:"Поиск по названию", status:"В работе", url:"https://example.org/901"}];
+            sample.attention=1;
             sample.jira.rows[2].workers = [1];
             sample.jira.rows[3].prs = [1];
             sample.jira.rows[4].prs = [0];
@@ -105,7 +107,7 @@ ShellRoot {
                     if (!result.saveToFile(demo.out + "/" + step + ".png")) console.error("Save failed");
                     if (step === 0) panel.tab = 1;
                     if (step === 1) panel.expanded = data.pulls[0].url;
-                    if (step === 2) panel.tab = 2;
+                    if (step === 2) { panel.tab = 2; panel.expanded = "c"; }
                     if (step === 3) { panel.tab = 0; panel.expanded = data.issues[3].url; }
                     if (step === 4) {
                         data.snapshot = { configured:true, jira: { error:"Нет связи" }, bitbucket: { error:"Нет связи" } };

@@ -8,8 +8,15 @@ Item {
     id: root
     property var pluginApi
     readonly property string directory: pluginApi?.pluginDir || pluginApi?.entry?.dir || ""
-    readonly property bool showAgents: pluginApi?.pluginSettings?.showAgents ?? true
-    readonly property int minutes: Math.max(1, Math.min(30, pluginApi?.pluginSettings?.refreshMinutes ?? 3))
+    readonly property var options: snapshot.options || ({})
+    readonly property bool showAgents: options.showAgents ?? true
+    readonly property int minutes: options.refreshMinutes || 3
+    property int lastTab: 0
+    property int noticeTab: -1
+    property string launchError: ""
+    Timer { id: errorTimer; interval: 6000; onTriggered: root.launchError = "" }
+    property var notices: []
+    readonly property var notice: notices[0] || null
     property var snapshot: ({})
     property bool failed: false
     property bool pendingSetup: false
@@ -40,7 +47,34 @@ Item {
         poll();
     }
     function poll() {
-        if (configured && showAgents && sync.running) sync.write("agents\n");
+        if (showAgents && sync.running) sync.write("agents\n");
+    }
+    function select(tab) {
+        noticeTab = -1;
+        lastTab = tab;
+        if (sync.running && options.rememberTab !== false) sync.write("tab " + tab + "\n");
+    }
+    function session(action, id) {
+        if (sync.running && /^[a-zA-Z0-9._-]+$/.test(id)) sync.write(action + " " + id + "\n");
+    }
+    function announce(events) {
+        if (!options.notifyInBar) notices = [];
+        for (const event of events) {
+            if (options.notifyInBar) notices = notices.concat([event]).slice(-8);
+            if (options.notifyDesktop) {
+                const text = event.text.replace(/&/g, "&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+                Quickshell.execDetached(["notify-send", "--app-name=Sprint", "--", "Sprint", text]);
+            }
+        }
+        if (notices.length && !expiry.running) expiry.start();
+    }
+    Timer {
+        id: expiry
+        interval: (root.options.noticeSeconds || 15) * 1000
+        onTriggered: {
+            root.notices = root.notices.slice(1);
+            if (root.notices.length) restart();
+        }
     }
     function open(url) {
         if (url && url.startsWith("https://"))
@@ -65,13 +99,14 @@ Item {
     }
     Timer {
         interval: 30000
-        running: !!root.directory && root.configured && root.showAgents
+        running: !!root.directory && root.showAgents
         repeat: true
         onTriggered: root.poll()
     }
     Process {
         id: sync
-        command: [Quickshell.env("HOME") + "/.local/bin/sprintctl", "watch"]
+        command: [Quickshell.env("HOME") + "/.local/bin/sprintctl", "watch"].concat(
+            root.pluginApi?.pluginSettings?.showAgents === false ? ["--legacy-agents-off"] : [])
         stdinEnabled: true
         onStarted: {
             if (root.pendingSetup) sync.write("setup\n");
@@ -84,6 +119,16 @@ Item {
                     if (!value.jira || !value.bitbucket || !value.feed) throw Error();
                     const changed = root.snapshot.generation !== value.generation;
                     root.snapshot = value;
+                    if (changed) {
+                        root.notices = [];
+                        root.noticeTab = -1;
+                        root.lastTab = value.tab || 0;
+                    }
+                    if (value.launchError) {
+                        root.launchError = value.launchError;
+                        errorTimer.restart();
+                    }
+                    root.announce(value.notices || []);
                     root.failed = false;
                     if (changed) root.poll();
                 } catch (_) {

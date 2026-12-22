@@ -7,6 +7,10 @@ use sprintctl::{
     api::{self, OFFLINE, Reply},
     config::{Profile, SERVICES},
 };
+use sprintctl::{
+    model,
+    preferences::{self, Preferences},
+};
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
@@ -33,7 +37,10 @@ enum Msg {
     Quit,
     Form(V),
     Agents(bool),
-    Feed(u64, V),
+    Feed(u64, agents::Feed),
+    Control(String, String),
+    LaunchFailed(u64),
+    Verified(u64, Service, bool),
     Get(u64, String, Sender<Reply>),
     Loaded(u64, bool),
     Result(u64, Reply),
@@ -55,6 +62,8 @@ struct Login {
     checking: bool,
 }
 struct App {
+    ui: Preferences,
+    previous: V,
     proxy: Proxy,
     dir: PathBuf,
     watch: bool,
@@ -63,7 +72,7 @@ struct App {
     generation: u64,
     seq: u64,
     busy: usize,
-    feed: V,
+    feed: agents::Feed,
     polling: bool,
     form: Option<Page>,
     login: Option<Login>,
@@ -90,13 +99,24 @@ fn after(proxy: Proxy, seconds: u64, msg: Msg) {
 
 impl App {
     fn emit(&mut self) {
+        self.emit_sample("");
+    }
+    fn emit_sample(&mut self, source: &str) {
+        self.publish(source, vec![]);
+    }
+    fn publish(&mut self, source: &str, mut notices: Vec<V>) {
         if !self.watch {
             return;
         }
         self.data["configured"] = json!(SERVICES.iter().any(|s| !self.profile.base(s).is_empty()));
         self.data["refreshing"] = json!(self.busy > 0);
         self.data["generation"] = json!(self.generation);
-        println!("{}", sprintctl::model::dashboard(&self.data, &self.feed));
+        let mut next = model::dashboard(&self.data, &self.feed.value, &self.ui);
+        notices.extend(model::events(&self.previous, &next, source));
+        next["notices"] = V::Array(notices);
+        println!("{next}");
+        model::remember_ci(&self.previous, &mut next);
+        self.previous = next;
     }
     fn notice(&self, text: &str) {
         if let Some(page) = &self.form {
@@ -114,13 +134,15 @@ impl App {
         Ok(())
     }
     fn reset(&mut self) {
+        self.previous = V::Null;
         self.pending.clear();
         self.queue.clear();
         self.login = None;
         self.generation += 1;
         self.busy = 0;
         self.polling = false;
-        self.feed = json!({"rows":[],"offline":[]});
+        self.feed = agents::Feed::default();
+        self.feed.value = json!({"rows":[],"offline":[]});
         self.data = json!({"jira":{},"bitbucket":{},"jenkins":{}});
     }
     fn store(&mut self, s: Service) -> Result<&mut Store> {
@@ -155,20 +177,66 @@ impl App {
             return Ok(());
         };
         match v["action"].as_str() {
-            Some("ready") => match Profile::load() {
-                Ok(p) => form
-                    .view
-                    .evaluate_script(&format!("display({})", json!(p.unwrap_or_default())))?,
-                Err(_) => self
-                    .notice("Разблокируйте системную связку ключей и откройте настройки заново."),
-            },
+            Some("ready") => {
+                form.view
+                    .evaluate_script(&format!("preferences({})", self.ui.options))?;
+                match Profile::load() {
+                    Ok(p) => {
+                        let saved = p.unwrap_or_default();
+                        form.view
+                            .evaluate_script(&format!("display({})", json!(saved)))?;
+                        if self.profile != saved
+                            || self.data["error"] == "Разблокируйте связку ключей"
+                        {
+                            self.reset();
+                            self.profile = saved;
+                            if self.watch {
+                                self.refresh();
+                            }
+                        }
+                    }
+                    Err(_) => self.notice(
+                        "Разблокируйте системную связку ключей и откройте настройки заново.",
+                    ),
+                }
+            }
+            Some("verify") => {
+                if let Some(service) = SERVICES
+                    .into_iter()
+                    .find(|s| v["service"] == *s && !self.profile.base(s).is_empty())
+                {
+                    let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
+                    thread::spawn(move || {
+                        let ok = api::verify(service, &p, &|url| get(&proxy, g, url)).is_ok();
+                        let _ = proxy.send_event(Msg::Verified(g, service, ok));
+                    });
+                } else if let Some(service) = SERVICES.into_iter().find(|s| v["service"] == *s) {
+                    form.view
+                        .evaluate_script(&format!("verification({},false)", json!(service)))?;
+                }
+            }
+            Some("preferences") => {
+                let mut next = self.ui.clone();
+                next.options = preferences::clean(&v["settings"]);
+                if next.options["rememberTab"] == false {
+                    next.tab = 0;
+                }
+                if next.save().is_err() {
+                    self.notice("Не удалось сохранить настройки.");
+                    return Ok(());
+                }
+                self.ui = next;
+                form.view
+                    .evaluate_script(&format!("preferences({})", self.ui.options))?;
+                self.emit();
+            }
             Some("save") => {
                 let Ok(p) = serde_json::from_value::<Profile>(v["profile"].clone())
                     .map_err(anyhow::Error::from)
                     .and_then(Profile::checked)
                 else {
                     self.notice(
-                        "Укажите хотя бы один HTTPS-адрес без параметров и полные пути к проектам.",
+                        "Укажите разные HTTPS-адреса сервисов без параметров и данных входа.",
                     );
                     return Ok(());
                 };
@@ -264,26 +332,67 @@ impl App {
     fn handle(&mut self, target: &Target, msg: Msg) -> Result<()> {
         match msg {
             Msg::Setup => self.setup(target)?,
-            Msg::Agents(true) if !self.polling && self.profile != Profile::default() => {
+            Msg::Verified(g, s, ok) if g == self.generation => {
+                if let Some(form) = &self.form {
+                    form.view
+                        .evaluate_script(&format!("verification({},{ok})", json!(s)))?;
+                }
+            }
+            Msg::LaunchFailed(g) if g == self.generation => {
+                self.data["launchError"] = json!("Не удалось открыть приложение агента");
+                self.emit();
+                self.data.as_object_mut().unwrap().remove("launchError");
+            }
+            Msg::Control(action, id) => {
+                if action == "tab" {
+                    if self.ui.options["rememberTab"] == true
+                        && let Ok(tab @ 0..=2) = id.parse::<u8>()
+                    {
+                        self.ui.tab = tab;
+                        self.ui.save()?;
+                    }
+                } else if let Some(row) = self.feed.value["rows"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|r| r["identity"] == id))
+                {
+                    if action == "open" {
+                        let (proxy, g) = (self.proxy.clone(), self.generation);
+                        let child = self.feed.open(row);
+                        thread::spawn(move || {
+                            if !child
+                                .is_ok_and(|mut c| c.wait().is_ok_and(|status| status.success()))
+                            {
+                                let _ = proxy.send_event(Msg::LaunchFailed(g));
+                            }
+                        });
+                        // Opening an external client doesn't confirm a read receipt.
+                        return Ok(());
+                    }
+                    let mut next = self.ui.clone();
+                    next.mark(row, &action)?;
+                    next.save()?;
+                    self.ui = next;
+                    self.emit();
+                }
+            }
+            Msg::Agents(true) if !self.polling && self.ui.options["showAgents"] != false => {
                 self.polling = true;
-                let (proxy, roots, g) = (
-                    self.proxy.clone(),
-                    self.profile.roots.clone(),
-                    self.generation,
-                );
+                let (proxy, g) = (self.proxy.clone(), self.generation);
                 thread::spawn(move || {
-                    let _ = proxy.send_event(Msg::Feed(g, agents::read(&roots)));
+                    let _ = proxy.send_event(Msg::Feed(g, agents::read()));
                 });
             }
             Msg::Agents(false) => {
                 self.polling = false;
-                self.feed = json!({"rows":[],"offline":[]});
+                self.feed = agents::Feed::default();
+                self.feed.value = json!({"rows":[],"offline":[]});
                 self.emit();
             }
             Msg::Feed(g, feed) if g == self.generation && self.polling => {
                 self.polling = false;
+                let notices = model::agent_events(&self.feed.value, &feed.value, &self.ui);
                 self.feed = feed;
-                self.emit();
+                self.publish("", notices);
             }
             Msg::Refresh => self.refresh(),
             Msg::Form(v) => self.handle_form(target, v)?,
@@ -352,7 +461,7 @@ impl App {
             Msg::Synced(g, s, value) if g == self.generation => {
                 api::update(&mut self.data[s], value);
                 self.busy -= 1;
-                self.emit();
+                self.emit_sample(s);
             }
             _ => {}
         }
@@ -361,12 +470,14 @@ impl App {
 }
 fn run() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or_else(|| "setup".to_owned());
+    if mode == "migrate-agents-off" {
+        return Preferences::migrate_opt_out();
+    }
+    if mode == "watch" && env::args().nth(2).as_deref() == Some("--legacy-agents-off") {
+        Preferences::migrate_opt_out()?;
+    }
     if mode == "agents" {
-        let result = match Profile::load() {
-            Ok(Some(p)) => agents::read(&p.roots),
-            Ok(None) => json!({"rows":[],"offline":[]}),
-            Err(_) => json!({"rows":[],"offline":["Профиль"]}),
-        };
+        let result = agents::read().value;
         println!("{result}");
         return Ok(());
     }
@@ -425,6 +536,8 @@ fn run() -> Result<()> {
     });
     let saved = Profile::load();
     let mut app = App {
+        ui: Preferences::load(),
+        previous: V::Null,
         proxy: proxy.clone(),
         dir,
         watch,
@@ -433,7 +546,7 @@ fn run() -> Result<()> {
         generation: 0,
         seq: 0,
         busy: 0,
-        feed: V::Null,
+        feed: agents::Feed::default(),
         polling: false,
         form: None,
         login: None,
@@ -455,7 +568,13 @@ fn run() -> Result<()> {
                     "agents" => Msg::Agents(true),
                     "hide-agents" => Msg::Agents(false),
                     "quit" => break,
-                    _ => continue,
+                    _ => match line.split_once(' ') {
+                        Some((
+                            a @ ("open" | "read" | "unread" | "archived" | "restore" | "tab"),
+                            arg,
+                        )) if agents::valid_id(arg) => Msg::Control(a.into(), arg.into()),
+                        _ => continue,
+                    },
                 };
                 if proxy.send_event(msg).is_err() {
                     return;

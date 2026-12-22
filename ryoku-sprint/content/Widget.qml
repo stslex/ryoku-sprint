@@ -12,29 +12,37 @@ Item {
     property string density: "glyph"
     property real widthBudget: 220
     readonly property var service: pluginApi?.mainInstance
-
+    readonly property var options: service?.options || ({})
+    readonly property var snapshot: service?.snapshot || ({})
+    readonly property var notice: service?.notice
+    readonly property var metrics: {
+        const items = [];
+        if (options.barIssues !== false)
+            items.push([service?.stale ? "cloud_off" : "checklist",service?.jira.synced ? snapshot.barIssues ?? service.remaining : "–"]);
+        if (options.barPrs !== false)
+            items.push([options.barPrMode === "failed" ? "build" : "merge",service?.bitbucket.synced ? snapshot.barPrs ?? service.pulls.length : "–"]);
+        if (options.barAgents !== false && service?.showAgents && service?.live)
+            items.push(["smart_toy",service.live]);
+        if (options.barAttention !== false && snapshot.attention)
+            items.push(["error",snapshot.attention]);
+        if (!items.length) items.push(["checklist",""]);
+        return items;
+    }
     implicitHeight: 28 * s
     implicitWidth: Math.min(widthBudget || 220, marks.implicitWidth + 6 * s)
     clip: true
-
     Row {
         id: marks
         anchors.centerIn: parent
-        spacing: 10 * root.s
+        spacing: 9 * root.s
         Repeater {
-            model: [
-                { icon: root.service?.stale ? "cloud_off" : "checklist", count: root.service?.jira.synced ? root.service.remaining : "–" },
-                { icon: "merge", count: root.service?.bitbucket.synced ? root.service.pulls.length : "–" },
-                { icon: "smart_toy", count: root.service?.live || 0 }
-            ]
+            model: root.notice ? [["notifications_active",root.notice.text]] : root.metrics
             delegate: Row {
                 required property var modelData
-                required property int index
-                visible: index !== 2 || modelData.count > 0
                 spacing: 4 * root.s
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: parent.modelData.icon
+                    text: parent.modelData[0]
                     color: Theme.accent
                     font.family: "Material Symbols Rounded"
                     font.pixelSize: 16 * root.s
@@ -44,9 +52,12 @@ Item {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: parent.modelData.count
+                    text: parent.modelData[1]
+                    textFormat: Text.PlainText
+                    width: root.notice ? Math.max(0, (root.widthBudget || 220) - 30 * root.s) : implicitWidth
+                    elide: Text.ElideRight
                     color: Theme.accent
-                    font.family: Theme.mono
+                    font.family: root.notice ? Theme.font : Theme.mono
                     font.pixelSize: 12 * root.s
                     renderType: Text.NativeRendering
                 }
@@ -56,6 +67,9 @@ Item {
     MouseArea {
         anchors.fill: parent
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.pluginApi?.togglePanel()
+        onClicked: {
+            if (root.notice) root.service.noticeTab = root.notice.tab;
+            root.pluginApi?.togglePanel();
+        }
     }
 }

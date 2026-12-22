@@ -1,6 +1,5 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use url::Url;
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -9,7 +8,6 @@ pub struct Profile {
     pub jira: String,
     pub bitbucket: String,
     pub jenkins: String,
-    pub roots: Vec<PathBuf>,
 }
 
 pub const SERVICES: [&str; 3] = ["jira", "bitbucket", "jenkins"];
@@ -56,14 +54,6 @@ impl Profile {
             let base = self.base(service);
             ensure!(base.is_empty() || !SERVICES[..i].iter().any(|s| self.base(s) == base));
         }
-        for root in &mut self.roots {
-            if let Ok(part) = root.strip_prefix("~") {
-                *root = dirs::home_dir().unwrap().join(part);
-            }
-            ensure!(root.is_absolute(), "invalid directory");
-        }
-        self.roots.sort();
-        self.roots.dedup();
         Ok(self)
     }
 
@@ -73,7 +63,13 @@ impl Profile {
 
     pub fn load() -> Result<Option<Self>> {
         match Self::entry()?.get_password() {
-            Ok(raw) => Ok(Some(serde_json::from_str::<Self>(&raw)?.checked()?)),
+            Ok(raw) => {
+                let mut data = serde_json::from_str::<serde_json::Value>(&raw)?;
+                if let Some(fields) = data.as_object_mut() {
+                    fields.remove("roots");
+                }
+                Ok(Some(serde_json::from_value::<Self>(data)?.checked()?))
+            }
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.into()),
         }

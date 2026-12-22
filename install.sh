@@ -18,6 +18,10 @@ nix-build ./default.nix --out-link "$lib/current" "$@"
 ln -sfn "$lib/current/bin/sprintctl" "$bin/sprintctl"
 # The Ryoku CLI requires removing the previous receipt before reinstalling.
 if ryoku plugin list --json | jq -e 'any(.[]; .id == "ryoku-sprint")' >/dev/null; then
+    settings=${XDG_CONFIG_HOME:-"$HOME/.config"}/ryoku/plugins.json
+    if [[ -f "$settings" ]] && jq -e 'any(.. | objects; .["ryoku-sprint"]?.settings.showAgents == false)' "$settings" >/dev/null; then
+        "$bin/sprintctl" migrate-agents-off
+    fi
     ryoku plugin remove ryoku-sprint
 fi
 PATH="$bin:$PATH" ryoku plugin add "$PWD/ryoku-sprint" --bar --yes

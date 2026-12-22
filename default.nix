@@ -1,8 +1,10 @@
-{ pkgs ? import <nixpkgs> { } }:
+{
+  pkgs ? import <nixpkgs> { },
+}:
 
 pkgs.rustPlatform.buildRustPackage {
   pname = "sprintctl";
-  version = "0.2.0";
+  version = "0.3.0";
   src = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [
@@ -12,6 +14,7 @@ pkgs.rustPlatform.buildRustPackage {
     ];
   };
   cargoLock.lockFile = ./Cargo.lock;
+  nativeCheckInputs = [ pkgs.sqlite ];
   nativeBuildInputs = with pkgs; [
     pkg-config
     wrapGAppsHook3
@@ -24,5 +27,14 @@ pkgs.rustPlatform.buildRustPackage {
     dbus
     gst_all_1.gst-plugins-base
   ];
+  preFixup = ''
+    gappsWrapperArgs+=(--prefix PATH : "${
+      pkgs.lib.makeBinPath [
+        pkgs.sqlite
+        pkgs.git
+        pkgs.procps
+      ]
+    }")
+  '';
   meta.mainProgram = "sprintctl";
 }

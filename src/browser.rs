@@ -21,7 +21,7 @@ pub struct Page {
 
 fn page(target: &Target, builder: WebViewBuilder<'_>, title: &str, visible: bool) -> Result<Page> {
     let (width, height) = if title == "Sprint" {
-        (570, 690)
+        (660, 760)
     } else {
         (950, 740)
     };
