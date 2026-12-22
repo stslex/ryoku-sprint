@@ -18,6 +18,8 @@
   --amber: #f6bf7c;
   --error: #ff918b;
   --sky: #96bfff;
+  --menu-border: color-mix(in srgb, var(--fg) 14%, transparent);
+  --menu-shadow: 0 12px 32px #0007, 0 2px 8px #0005;
 }
 :root[data-light='yes'] {
   color-scheme: light;
@@ -25,6 +27,8 @@
   --amber: #945100;
   --error: #ac3029;
   --sky: #165baf;
+  --menu-border: color-mix(in srgb, var(--fg) 12%, transparent);
+  --menu-shadow: 0 10px 28px #0002, 0 2px 8px #0001;
 }
 body {
   margin: 0;
@@ -38,14 +42,12 @@ body {
   cursor: default;
 }
 button,
-input,
-select {
+input {
   font: inherit;
   color: inherit;
   accent-color: var(--accent);
 }
 button,
-select,
 input:not([type='checkbox']) {
   background: var(--hover);
   border: 1px solid var(--line);
@@ -75,7 +77,6 @@ header,
 }
 button,
 input[type='checkbox'],
-select,
 label:has(input[type='checkbox']) {
   cursor: pointer;
 }
@@ -102,7 +103,7 @@ button.primary:hover:enabled {
   color: var(--ink);
 }
 button:disabled,
-select:disabled,
+input:disabled,
 .line:has(:disabled) {
   opacity: 0.52;
   cursor: default;
@@ -198,7 +199,7 @@ footer {
 header {
   height: 84px;
   flex-shrink: 0;
-  padding: 0 24px 0 42px;
+  padding: 0 24px 0 max(42px, calc((100% - 860px) / 2 + 42px));
   gap: 16px;
 }
 h1,
@@ -299,8 +300,123 @@ small {
   background: transparent;
   color: var(--accent);
 }
-select {
-  min-width: 166px;
+.selectLine label {
+  cursor: pointer;
+  min-width: 0;
+}
+.selectLine:has(:disabled) label {
+  cursor: default;
+}
+.selectTrigger {
+  min-width: 176px;
+  max-width: 260px;
+  flex-shrink: 0;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px 6px 12px;
+  text-align: left;
+}
+.selectTrigger:active:enabled {
+  transform: none;
+}
+.selectTrigger.open {
+  background: var(--line);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+}
+.selectTrigger i {
+  font-size: 18px;
+  color: var(--small);
+  flex-shrink: 0;
+  transition:
+    transform 0.14s ease,
+    color 0.14s ease;
+}
+.selectTrigger.open i {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.selectValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selectMenu {
+  position: fixed;
+  z-index: 100;
+  width: max-content;
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--raised);
+  border: 1px solid var(--menu-border);
+  box-shadow: var(--menu-shadow);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  outline: none;
+}
+.selectMenu:not(.still) {
+  animation: menuAppear 0.12s ease-out;
+}
+.selectMenu.above:not(.still) {
+  animation-name: menuAppearAbove;
+}
+.selectMenu.still,
+.selectMenu.still * {
+  animation: none !important;
+  transition: none !important;
+}
+@keyframes menuAppear {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+@keyframes menuAppearAbove {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+.selectOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 480;
+  color: var(--fg);
+  cursor: pointer;
+  transition: background 0.1s;
+}
+.selectOption.active {
+  background: var(--hover);
+}
+.selectOption[aria-selected='true'] {
+  background: var(--selected);
+  font-weight: 580;
+}
+.selectOption[aria-selected='true'].active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.selectOptionText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.selectCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.selectCheck i {
+  font-size: 17px;
+  font-variation-settings: 'wght' 500;
 }
 input[type='number'] {
   width: 86px;
@@ -421,6 +537,9 @@ summary small {
 .name span {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.providerLink.line {
+  min-height: 68px;
 }
 .service .line {
   min-height: 68px;
@@ -627,6 +746,10 @@ summary small {
   }
   .quiet {
     padding: 5px;
+  }
+  .selectTrigger {
+    min-width: 148px;
+    max-width: 55%;
   }
   section {
     padding: 4px 20px 30px;

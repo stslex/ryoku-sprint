@@ -46,6 +46,7 @@ enum Msg {
 
     Agents(bool),
     Feed(u64, agents::Feed),
+    Limits(u64, &'static str, std::time::Instant, Vec<V>),
     Control(String, String),
     LaunchFailed(u64),
     #[cfg(target_os = "linux")]
@@ -97,6 +98,7 @@ struct App {
     busy: usize,
     feed: agents::Feed,
     polling: bool,
+    quota_reads: std::collections::BTreeMap<&'static str, std::time::Instant>,
     #[cfg(target_os = "linux")]
     form: Option<Form>,
 }
@@ -180,6 +182,7 @@ impl App {
         Ok(())
     }
     fn reset(&mut self) {
+        self.quota_reads.clear();
         self.undo = None;
         self.previous = V::Null;
         self.generation += 1;
@@ -240,6 +243,36 @@ impl App {
         }
         Ok(())
     }
+    fn refresh_limits(&mut self) {
+        let options = &self.ui.options;
+        for provider in ["codex", "antigravity"] {
+            let enabled = options["showAgents"] != false
+                && options["limitProviders"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v == provider));
+            if !enabled {
+                self.quota_reads.remove(provider);
+                if let Some(limits) = self.data["limits"].as_object_mut() {
+                    limits.remove(provider);
+                }
+                continue;
+            }
+            if self
+                .quota_reads
+                .get(provider)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
+            {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            self.quota_reads.insert(provider, started);
+            let (proxy, generation) = (self.proxy.clone(), self.generation);
+            thread::spawn(move || {
+                let windows = sprintctl::limits::read(provider);
+                let _ = proxy.send_event(Msg::Limits(generation, provider, started, windows));
+            });
+        }
+    }
     fn patch(&mut self, values: V) {
         let Some(patch) = values.as_object() else {
             return;
@@ -260,6 +293,7 @@ impl App {
             return;
         }
         self.ui = next;
+        self.refresh_limits();
         self.emit();
     }
     #[cfg(target_os = "linux")]
@@ -447,13 +481,22 @@ impl App {
                 }
             }
             Msg::Agents(true) if !self.polling && self.ui.options["showAgents"] != false => {
+                self.refresh_limits();
                 self.polling = true;
                 let (proxy, g) = (self.proxy.clone(), self.generation);
                 thread::spawn(move || {
                     let _ = proxy.send_event(Msg::Feed(g, agents::read()));
                 });
             }
+            Msg::Limits(g, provider, started, windows)
+                if g == self.generation && self.quota_reads.get(provider) == Some(&started) =>
+            {
+                self.data["limits"][provider] = json!(windows);
+                self.emit();
+            }
             Msg::Agents(false) => {
+                self.quota_reads.clear();
+                self.data["limits"] = json!({});
                 self.polling = false;
                 self.feed = agents::Feed::default();
                 self.feed.value = json!({"rows":[],"offline":[]});
@@ -559,6 +602,7 @@ fn run() -> Result<()> {
         busy: 0,
         feed: agents::Feed::default(),
         polling: false,
+        quota_reads: Default::default(),
         #[cfg(target_os = "linux")]
         form: None,
     };

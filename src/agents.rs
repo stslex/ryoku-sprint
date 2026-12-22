@@ -13,6 +13,10 @@ use std::{
 };
 
 pub(crate) fn output(cmd: &mut Command) -> Result<Vec<u8>> {
+    output_timeout(cmd, Duration::from_secs(4))
+}
+
+pub(crate) fn output_timeout(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -31,7 +35,7 @@ pub(crate) fn output(cmd: &mut Command) -> Result<Vec<u8>> {
             }
             return Ok(reader.join().unwrap()?);
         }
-        if started.elapsed() > Duration::from_secs(4) {
+        if started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
             bail!("timeout")
@@ -93,13 +97,17 @@ fn route(w: &V) -> V {
         "claude"
     } else if lower.contains("opencode") {
         "opencode"
+    } else if lower.contains("gemini") {
+        "gemini"
+    } else if lower.contains("copilot") {
+        "copilot"
     } else {
-        "routes"
+        "other"
     };
     let start = w["started"].as_f64().unwrap_or(0.) as i64;
     let ended = start + w["elapsed"].as_f64().unwrap_or(0.) as i64;
-    json!({"id":id,"provider":provider,"client":"routes","name":name,"title":w["task"],"phase":w["phase"],
-        "project":w["project"],"raw":w["state"],"parent":"Agent Routes","nested":true,"updated":ended,
+    json!({"id":id,"provider":provider,"client":"routes","name":name,"orchestrator":"Agent Routes","title":w["task"],"phase":w["phase"],
+        "project":w["project"],"raw":w["state"],"route":w["route"],"nested":true,"updated":ended,
         "effort":w["effort"],"activity":w["tool"],"elapsed":w["elapsed"],"used":w["used"],"size":w["size"]})
 }
 
@@ -135,10 +143,15 @@ fn codex_socket() -> PathBuf {
         .unwrap_or_else(|| dirs::home_dir().unwrap().join(".codex"));
     home.join("app-server-control/app-server-control.sock")
 }
-fn codex() -> Result<Vec<V>> {
+type CodexCall<'a> = dyn FnMut(usize, &str, V) -> Result<V> + 'a;
+
+fn with_codex<T>(
+    timeout: Duration,
+    request: impl FnOnce(&mut CodexCall<'_>) -> Result<T>,
+) -> Result<T> {
     use tungstenite::{Message, client};
     let stream = UnixStream::connect(codex_socket())?;
-    stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let (mut socket, _) = client("ws://localhost/rpc", stream)?;
     let mut call = |id: usize, method: &str, params: V| -> Result<V> {
@@ -163,30 +176,47 @@ fn codex() -> Result<Vec<V>> {
         "initialize",
         json!({"clientInfo":{"name":"sprint_widget","version":env!("CARGO_PKG_VERSION")}}),
     )?;
-    let loaded = call(2, "thread/loaded/list", json!({}))?;
-    let mut rows: Vec<V> = Vec::new();
-    for (i, batch) in loaded["data"]
-        .as_array()
-        .context("loaded")?
-        .chunks(100)
-        .enumerate()
-    {
-        let data = call(
-            3 + i,
-            "thread/list",
-            json!({"includedThreadIds":batch,"useStateDbOnly":true,"limit":100,
-            "sourceKinds":["vscode","cli","exec","appServer","subAgent","subAgentReview","subAgentThreadSpawn","subAgentOther"]}),
-        )?;
-        rows.extend(
-            data["data"]
-                .as_array()
-                .context("threads")?
-                .iter()
-                .map(codex_row),
-        );
-    }
+    let result = request(&mut call);
     let _ = socket.close(None);
-    Ok(rows)
+    result
+}
+
+pub(crate) fn codex_limits() -> Result<V> {
+    with_codex(Duration::from_secs(15), |call| {
+        call(
+            2,
+            "account/rateLimits/read",
+            json!({"excludeResetCreditDetails":true}),
+        )
+    })
+}
+
+fn codex() -> Result<Vec<V>> {
+    with_codex(Duration::from_secs(4), |call| {
+        let loaded = call(2, "thread/loaded/list", json!({}))?;
+        let mut rows: Vec<V> = Vec::new();
+        for (i, batch) in loaded["data"]
+            .as_array()
+            .context("loaded")?
+            .chunks(100)
+            .enumerate()
+        {
+            let data = call(
+                3 + i,
+                "thread/list",
+                json!({"includedThreadIds":batch,"useStateDbOnly":true,"limit":100,
+            "sourceKinds":["vscode","cli","exec","appServer","subAgent","subAgentReview","subAgentThreadSpawn","subAgentOther"]}),
+            )?;
+            rows.extend(
+                data["data"]
+                    .as_array()
+                    .context("threads")?
+                    .iter()
+                    .map(codex_row),
+            );
+        }
+        Ok(rows)
+    })
 }
 
 // The app server and the local store use different spellings. Neither the
@@ -244,6 +274,39 @@ fn classify_codex(row: &mut V) -> bool {
     true
 }
 
+// Agent Routes runs workers in isolated checkouts. Never infer parentage
+// merely from two conversations sharing a branch, a provider or a task title.
+fn worker_checkout(cwd: &Path) -> bool {
+    let Some(base) = [Path::new("/private/tmp"), Path::new("/tmp")]
+        .into_iter()
+        .find(|base| cwd.starts_with(base))
+    else {
+        return false;
+    };
+    let mut parts = cwd.strip_prefix(base).unwrap().iter();
+    let Some(dir) = parts.next().and_then(|d| d.to_str()) else {
+        return false;
+    };
+    let Some(suffix) = dir
+        .strip_prefix("routes-")
+        .or_else(|| dir.strip_prefix("ar-"))
+    else {
+        return false;
+    };
+    if suffix.len() < 6
+        || !suffix
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        || !parts.next().is_some_and(|p| p == "project")
+    {
+        return false;
+    }
+    // A temp path alone is ambiguous. Check the review marker or the
+    // isolated home/scratch layout used for editable worker sandboxes.
+    let root = base.join(dir);
+    root.join("project/.agent-routes.diff").is_file() || root.join("home/tmp").is_dir()
+}
+
 fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
     if matches!(string(&v, "provider"), "codex" | "codex-cli") && !classify_codex(&mut v) {
         return None;
@@ -280,7 +343,7 @@ fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
         "goose" => "Goose",
         "aider" => "Aider",
         "cursor" => "Cursor",
-        "routes" => "Agent Routes",
+        "other" => "Другой",
         _ => "Агент",
     };
     let raw = string(&v, "raw").to_lowercase();
@@ -319,6 +382,10 @@ fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
     };
     let live = matches!(state, "running" | "waiting");
     let cwd = PathBuf::from(string(&v, "cwd"));
+    if worker_checkout(&cwd) {
+        v["nested"] = json!(true);
+        v["orchestrator"] = json!("Agent Routes");
+    }
     let project = if !string(&v, "project").is_empty() {
         string(&v, "project").to_owned()
     } else {
@@ -341,7 +408,7 @@ fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
     let linked = keys(&format!("{branch} {title}"));
     let open = match client.as_str() {
         "codex" | "codex-cli" | "opencode" | "opencode-stable" => "Открыть чат",
-        "routes" => "Открыть Agent Routes",
+        "routes" => "Открыть оркестрацию",
         "antigravity" => "Показать окно Antigravity Hub",
         "zai" => "Открыть ZCode",
         "hermes" | "hermes-profile" | "agy" | "claude" | "copilot" | "gemini" => {
@@ -356,7 +423,9 @@ fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
     if string(&v, "name").is_empty() {
         v["name"] = json!(name);
     }
-    let display = if title.is_empty() {
+    let display = if title.is_empty() && !string(&v, "nickname").is_empty() {
+        string(&v, "nickname").to_owned()
+    } else if title.is_empty() {
         format!(
             "{} · {}",
             string(&v, "name"),
@@ -669,6 +738,19 @@ impl Feed {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_dedicated_sandbox_checkouts_are_nested() {
+        for dir in [
+            "/tmp/routes-abcdef01/project",
+            "/private/tmp/ar-a1b2c3d4/project/src",
+            "/project",
+            "/tmp/routes-work",
+            "/home/user/project",
+            "/tmp/routes-abcdef01/repo",
+        ] {
+            assert!(!worker_checkout(Path::new(dir)));
+        }
+    }
     use super::*;
     #[test]
     fn structured_orchestration_metadata_beats_missing_role_and_parent_edge() {
@@ -782,6 +864,8 @@ mod tests {
         let row = normalize(r, &mut BTreeMap::new()).unwrap();
         assert_eq!(row["nested"], true);
         assert_eq!(row["keys"], json!([]));
+        assert_eq!(row["provider"], "hermes");
+        assert_eq!(row["orchestrator"], "Agent Routes");
         assert_eq!(row["live"], true);
         for id in ["--resume", "a b", "a/b", "a?", ""] {
             assert!(!valid_id(id));

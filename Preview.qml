@@ -50,7 +50,7 @@ ShellRoot {
             };
             sample.feed = {offline:[],rows:[
                 {identity:"a",name:"Codex",keys:["MOB-804"],title:"Проверка поиска",state:"running",open:"Открыть чат",live:true,branch:"feature/MOB-804-search",project:"mobile"},
-                {identity:"b",name:"Agent Routes",keys:["MOB-829"],title:"Проверить сборку",state:"waiting",nested:true,client:"routes",live:true,branch:"build/MOB-829",project:"mobile"},
+                {identity:"b",name:"Hermes",provider:"hermes",orchestrator:"Agent Routes",keys:["MOB-829"],title:"Проверить сборку",state:"waiting",nested:true,client:"routes",live:true,branch:"build/MOB-829",project:"mobile"},
                 {identity:"c",name:"Codex",keys:["MOB-855"],title:"Анализ падения при входе",state:"unread",live:false,branch:"feature/MOB-855-reminders",project:"calendar"}
             ]};
             sample.jira.rows[0].workers = [0];
@@ -122,11 +122,17 @@ ShellRoot {
                         panel.choose(0); panel.expanded = data.issues[0].url;
                     }
                     if (step === 4) {
+                        const ready = {identity:"d", name:"Antigravity", title:"Проверка календаря", state:"ready", live:false, open:"Открыть чат"};
+                        data.snapshot = Object.assign({}, data.snapshot, {readyCount:1,
+                            feed:{offline:[], rows:data.agents.concat([ready])}});
                         data.announce([{tab:1,kind:"notifyBuildFailure",target:data.pulls[0].url,
                             text:"Сборка упала · calendar #124",bar:true,desktop:false,history:true}]);
                         panel.switchLayer("history");
                     }
                     if (step === 5){
+                        if (!panel.rows.some(x => x.row?.identity === "d") ||
+                            !panel.rows.some(x => x.event && panel.rowKey(x) === "event:1"))
+                            console.error("Lost pending results or event identity");
                         if(Math.abs(meter.width-steadyWidth)>.5 || data.history.length!==1)console.error("Notice layout changed");
                         data.notices=[]; data.history=[]; panel.switchLayer("filters");
                         meter.widthBudget=168;

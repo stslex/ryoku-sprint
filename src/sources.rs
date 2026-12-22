@@ -111,7 +111,9 @@ const ZCODE: &str = r#"SELECT task_id id,coalesce(title,cli_title) title,coalesc
  WHEN task_status='completed' THEN 'read' ELSE coalesce(nullif(task_status,''),'unknown') END raw
  FROM tasks WHERE deleted IS NOT 1 ORDER BY updated_at DESC LIMIT 50"#;
 const COPILOT: &str = r#"SELECT id,summary title,cwd,branch,CAST(strftime('%s',updated_at) AS INT) updated,
- 'unknown' raw FROM sessions ORDER BY updated_at DESC LIMIT 40"#;
+ 'unknown' raw FROM sessions s
+ WHERE EXISTS (SELECT 1 FROM turns t WHERE t.session_id=s.id)
+ ORDER BY updated_at DESC LIMIT 40"#;
 
 fn basic_codex(path: &Path) -> Option<Vec<V>> {
     let columns = query(path, "SELECT name FROM pragma_table_info('threads')")?;
@@ -277,7 +279,9 @@ fn clients(items: &mut Vec<V>) {
             "goose" => "goose",
             "aider" => "aider",
             "cursor-agent" => "cursor",
-            "copilot" => "copilot",
+            // A background Copilot client can create empty session records.
+            // Its process alone provides no evidence of an interactive turn.
+            "copilot" => continue,
             "claude" => "claude",
             "opencode" => "opencode",
             "hermes" => "hermes",
@@ -366,6 +370,23 @@ pub fn metadata(offline: &mut Vec<&'static str>) -> Vec<V> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copilot_ignores_background_records_before_applying_limit() {
+        let path = std::env::temp_dir().join(format!("sprint-copilot-{}.db", std::process::id()));
+        let status=std::process::Command::new("sqlite3").args(["-init","/dev/null"]).arg(&path).arg(
+            "CREATE TABLE sessions (id TEXT, summary TEXT, cwd TEXT, branch TEXT, updated_at TEXT);
+             CREATE TABLE turns (session_id TEXT);
+             INSERT INTO sessions VALUES ('a','Real task',NULL,NULL,'2025-01-01'),('b','   ',NULL,NULL,'2025-01-02');
+             INSERT INTO turns VALUES ('a'),('b');
+             WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<80)
+             INSERT INTO sessions SELECT x,'Placeholder',NULL,NULL,'2025-02-01' FROM seq;").status().unwrap();
+        assert!(status.success());
+        let rows = super::query(&path, super::COPILOT).unwrap();
+        let _ = std::fs::remove_file(path);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "b");
+        assert_eq!(rows[1]["id"], "a");
+    }
     use super::*;
     #[test]
     fn antigravity_keeps_rows_with_incomplete_workspace_metadata() {

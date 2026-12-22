@@ -5,6 +5,7 @@ pub mod api;
 pub mod config;
 pub mod import;
 mod jenkins;
+pub mod limits;
 mod mcp;
 pub mod model;
 pub mod preferences;

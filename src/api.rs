@@ -208,7 +208,7 @@ fn pull(p: &V, base: &str) -> Reply {
         ]);
     Ok(
         json!({"id":format!("#{number}"),"title":title,"draft":p["draft"]==true,"status":status,"url":url.as_str(),"attention":conflict||changes||tasks>0,
-        "repo":slug,"approved":approved,"reviewers":reviewer.len(),"tasks":tasks,"comments":props["commentCount"].as_u64().unwrap_or(0),
+        "reviewBlocked":conflict||changes,"repo":slug,"approved":approved,"reviewers":reviewer.len(),"tasks":tasks,"comments":props["commentCount"].as_u64().unwrap_or(0),
         "branch":branch,"target":p["toRef"]["displayId"],"keys":keys(&format!("{branch} {title}"))}),
     )
 }

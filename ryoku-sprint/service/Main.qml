@@ -13,6 +13,7 @@ Item {
     readonly property int minutes: options.refreshMinutes || 3
     property int lastTab: 0
     property var history: []
+    property int eventSequence: 0
     property var tabViews: ({})
     property int archivedCount: 0
     property string feedback: ""
@@ -135,6 +136,7 @@ Item {
         history = history.filter(e => allowed(e, "history"));
         notices = notices.filter(e => allowed(e, "bar"));
         for (const event of events) {
+            event.sequence = ++eventSequence;
             event.at = timeOf(Math.floor(Date.now() / 1000));
             if (event.history)
                 history = [event].concat(history).slice(0, 40);

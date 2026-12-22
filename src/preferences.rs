@@ -10,10 +10,11 @@ use std::{
     path::PathBuf,
 };
 
-const EVENTS: [&str; 5] = [
+const EVENTS: [&str; 6] = [
     "notifyBuildSuccess",
     "notifyBuildFailure",
     "notifyReview",
+    "notifyApprovalReached",
     "notifyAgentDone",
     "notifyAgentWaiting",
 ];
@@ -34,9 +35,10 @@ fn base_options() -> V {
     json!({
         "barIssues":true,"barPrs":true,"barAgents":true,"barAttention":true,"showDrafts":false,
         "showDone":true,"showBlocked":true,"showReview":true,"showActive":true,"showTodo":true,
-        "showUnlinked":true,"showNested":false,
+        "showUnlinked":true,"showNested":false,"showOrchestrated":true,
         "showNames":true,"showBranch":true,"showProject":true,"showModel":true,"showActivity":true,"showAgentState":true,
         "notifyBuildSuccess":true,"notifyBuildFailure":true,"notifyAgentDone":true,"notifyAgentWaiting":true,
+        "approvalMode":"all","approvalTarget":2,"limitProviders":[],"notifyApprovalReached":true,
         "notifyReview":false,"notifyInBar":true,"notifyDesktop":false,"notifyHistory":true,
         "rememberTab":true,"animateTabs":true,"showAgents":true,"prioritize":true,
         "density":"comfort","barStyle":"compact","barAgentMode":"active",
@@ -53,6 +55,8 @@ fn delivery(settings: &V, result: &mut V) {
         for (channel, global) in CHANNELS {
             let enabled = if let Some(rule) = settings["delivery"].get(kind) {
                 rule[channel] == true
+            } else if kind == "notifyApprovalReached" && settings[kind].is_null() {
+                channel != "desktop" && result[global] == true
             } else {
                 result[kind] == true && result[global] == true
             };
@@ -105,6 +109,7 @@ pub fn clean(settings: &V) -> V {
         }
     }
     for (k, options) in [
+        ("approvalMode", &["all", "fixed"][..]),
         ("groupMode", &["thread", "merge", "separate"][..]),
         ("barIssueMode", &["remaining", "active", "review"]),
         ("barPrMode", &["open", "attention", "failed", "running"]),
@@ -118,12 +123,21 @@ pub fn clean(settings: &V) -> V {
             result[k] = json!(value);
         }
     }
-    for (key, min, max) in [("refreshMinutes", 1, 30), ("noticeSeconds", 5, 120)] {
+    for (key, min, max) in [
+        ("approvalTarget", 1, 50),
+        ("refreshMinutes", 1, 30),
+        ("noticeSeconds", 5, 120),
+    ] {
         if let Some(n) = settings[key].as_u64() {
             result[key] = json!(n.clamp(min, max));
         }
     }
     if let Some(hidden) = settings["hiddenProviders"].as_array() {
+        // The MCP used to be a provider. Preserve that choice independently
+        // of visibility for native subagents or the real worker's client.
+        if !settings["showOrchestrated"].is_boolean() && hidden.iter().any(|id| id == "routes") {
+            result["showOrchestrated"] = json!(false);
+        }
         let providers = [
             "codex",
             "codex-cli",
@@ -134,13 +148,20 @@ pub fn clean(settings: &V) -> V {
             "claude",
             "gemini",
             "copilot",
-            "routes",
             "other",
         ];
         result["hiddenProviders"] = json!(
             providers
                 .into_iter()
                 .filter(|v| hidden.iter().any(|i| i == *v))
+                .collect::<Vec<_>>()
+        );
+    }
+    if let Some(selected) = settings["limitProviders"].as_array() {
+        result["limitProviders"] = json!(
+            ["codex", "antigravity"]
+                .into_iter()
+                .filter(|id| selected.iter().any(|v| v == id))
                 .collect::<Vec<_>>()
         );
     }
@@ -322,4 +343,24 @@ fn delivery_migrates_legacy_options_and_allows_independent_destinations() {
     assert_eq!(next["notifyAgentDone"], true);
     assert_eq!(next["notifyInBar"], true);
     assert_eq!(clean(&next), next);
+}
+
+#[test]
+fn approval_and_limit_choices_are_bounded() {
+    let v = clean(
+        &json!({"approvalTarget":120,"approvalMode":"fixed","notifyDesktop":true,"hiddenProviders":["routes"],"limitProviders":["codex","custom","codex"]}),
+    );
+    assert_eq!(v["approvalTarget"], 50);
+    assert_eq!(v["limitProviders"], json!(["codex"]));
+    assert_eq!(v["hiddenProviders"], json!([]));
+    assert_eq!(v["showOrchestrated"], false);
+    assert_eq!(clean(&v), v);
+    assert_eq!(defaults()["showOrchestrated"], true);
+    assert_eq!(
+        v["delivery"]["notifyApprovalReached"],
+        json!({"desktop":false,"bar":true,"history":true})
+    );
+    assert_eq!(defaults()["approvalMode"], "all");
+    assert_eq!(defaults()["approvalTarget"], 2);
+    assert_eq!(defaults()["limitProviders"], json!([]));
 }

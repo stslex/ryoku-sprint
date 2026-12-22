@@ -112,10 +112,10 @@ fn sessions(feed: &V, ui: &Preferences) -> Vec<V> {
             "aider" | "goose" | "cursor" => "other",
             p => p,
         };
-        if hidden
-            .iter()
-            .any(|p| p == provider || (p == "routes" && r["client"] == "routes"))
+        if hidden.iter().any(|p| p == provider)
             || (s["showNested"] != true && r["nested"] == true)
+            || (s["showOrchestrated"] == false
+                && (r["client"] == "routes" || r["orchestrator"] == "Agent Routes"))
             || (s["showUnlinked"] == false && list(&r["keys"]).is_empty())
         {
             continue;
@@ -142,7 +142,10 @@ fn sessions(feed: &V, ui: &Preferences) -> Vec<V> {
             continue;
         }
         for (setting, fields) in [
-            ("showNames", &["title", "parentTitle", "nickname"][..]),
+            (
+                "showNames",
+                &["title", "parentTitle", "nickname", "route"][..],
+            ),
             ("showProject", &["project"]),
             ("showBranch", &["branch"]),
             (
@@ -191,6 +194,21 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
         .cloned()
         .collect::<Vec<_>>();
     for pr in &mut prs {
+        let goal = if s["approvalMode"] == "fixed" {
+            s["approvalTarget"].as_u64().unwrap_or(2).clamp(1, 50)
+        } else {
+            pr["reviewers"].as_u64().unwrap_or_default()
+        };
+        let approved = pr["approved"].as_u64().unwrap_or_default();
+        let reached =
+            goal > 0 && approved >= goal && pr["draft"] != true && pr["reviewBlocked"] != true;
+        pr["approvalGoal"] = json!(goal);
+        pr["approvalReached"] = json!(reached);
+        if reached {
+            pr["status"] = json!("Одобрен");
+        } else if pr["status"] == "Одобрен" {
+            pr["status"] = json!("На ревью");
+        }
         pr["urgent"] = json!(
             pr["attention"] == true || pr["ci"]["state"] == "failed" || pr["ci"]["failed"] == true
         );
@@ -388,7 +406,7 @@ pub fn agent_events(before: &V, after: &V, ui: &Preferences) -> Vec<V> {
 pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
     let mut notices = Vec::new();
     let s = &after["options"];
-    let mut push = |tab: u8, kind: &str, target: &str, text: String| {
+    let delivery = |kind: &str| {
         let rule = &s["delivery"][kind];
         let bar = rule["bar"].as_bool().unwrap_or(s["notifyInBar"] == true);
         let desktop = rule["desktop"]
@@ -397,7 +415,17 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
         let history = rule["history"]
             .as_bool()
             .unwrap_or(s["notifyHistory"] == true);
-        if s[kind] != false && (bar || desktop || history) {
+        if s[kind] == false {
+            [false; 3]
+        } else {
+            [bar, desktop, history]
+        }
+    };
+    let mut push = |tab: u8, kind: &str, target: &str, text: String, covered_by: Option<&str>| {
+        let enabled = delivery(kind);
+        let covered = covered_by.map(delivery).unwrap_or_default();
+        let [bar, desktop, history] = std::array::from_fn(|i| enabled[i] && !covered[i]);
+        if bar || desktop || history {
             notices.push(json!({
                 "tab":tab, "kind":kind, "target":target, "text":text,
                 "bar":bar, "desktop":desktop, "history":history
@@ -423,6 +451,7 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
                         "notifyBuildSuccess",
                         key(p, "url"),
                         format!("Сборка готова · {label}"),
+                        None,
                     );
                 }
                 if ci["state"] == "failed" {
@@ -431,8 +460,31 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
                         "notifyBuildFailure",
                         key(p, "url"),
                         format!("Ошибка сборки · {label}"),
+                        None,
                     );
                 }
+            }
+            let approval = p["approvalReached"] == true
+                && prev["approvalReached"] == false
+                && prev["draft"] != true
+                && before[source]["error"].is_null()
+                && before["options"]["approvalMode"] == s["approvalMode"]
+                && before["options"]["approvalTarget"] == s["approvalTarget"]
+                && prev["approved"]
+                    .as_u64()
+                    .is_some_and(|votes| votes < p["approvalGoal"].as_u64().unwrap_or_default());
+            if approval {
+                push(
+                    1,
+                    "notifyApprovalReached",
+                    key(p, "url"),
+                    format!(
+                        "Набраны одобрения · {} {id} · Голосов {}",
+                        key(p, "repo"),
+                        p["approved"]
+                    ),
+                    None,
+                );
             }
             if p["status"] != prev["status"] || p["approved"] != prev["approved"] {
                 push(
@@ -440,6 +492,7 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
                     "notifyReview",
                     key(p, "url"),
                     format!("PR {id} · {}", key(p, "status")),
+                    approval.then_some("notifyApprovalReached"),
                 );
             }
         }
@@ -479,6 +532,7 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
                             "Готово"
                         }
                     ),
+                    None,
                 );
             }
             if prev["state"] != "waiting" && agent["state"] == "waiting" {
@@ -487,6 +541,7 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
                     "notifyAgentWaiting",
                     key(agent, "identity"),
                     format!("Ждёт ответа · {name}"),
+                    None,
                 );
             }
         }
@@ -604,6 +659,100 @@ mod tests {
         after["options"]["delivery"]["notifyAgentWaiting"]["desktop"] = json!(false);
         assert!(events(&original, &after, "feed").is_empty());
     }
+    #[test]
+    fn approval_threshold_crossing_is_not_a_merge_signal() {
+        let options = crate::preferences::clean(
+            &json!({"approvalMode":"fixed","approvalTarget":2,"notifyReview":true}),
+        );
+        let view = |votes, blocked: bool, draft: bool| {
+            let status = if blocked {
+                "Нужны правки"
+            } else {
+                "На ревью"
+            };
+            let ui = Preferences {
+                options: options.clone(),
+                ..Default::default()
+            };
+            dashboard(
+                &json!({"jira":{"rows":[]},"bitbucket":{"rows":[{"id":"#1","repo":"demo","url":"https://example.org/pr/1","approved":votes,"reviewers":10,"reviewBlocked":blocked,"draft":draft,"status":status,"tasks":1,"attention":true,"ci":{"state":"failed"}}]}}),
+                &json!({"rows":[]}),
+                &ui,
+            )
+        };
+        let before = view(1, false, false);
+        let after = view(2, false, false);
+        let pr = &after["bitbucket"]["rows"][0];
+        assert_eq!(pr["approvalReached"], true);
+        assert_eq!(pr["status"], "Одобрен");
+        assert_eq!(pr["urgent"], true);
+        let alerts = events(&before, &after, "bitbucket");
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["kind"], "notifyApprovalReached");
+        let jump = events(&before, &view(3, false, false), "bitbucket");
+        assert_eq!(jump.len(), 1);
+        assert_eq!(jump[0]["text"], "Набраны одобрения · demo #1 · Голосов 3");
+        let mut split = after.clone();
+        split["options"]["delivery"]["notifyApprovalReached"] =
+            json!({"bar":false,"desktop":false,"history":true});
+        split["options"]["delivery"]["notifyReview"] =
+            json!({"bar":false,"desktop":true,"history":true});
+        let alerts = events(&before, &split, "bitbucket");
+        assert_eq!(alerts.len(), 2);
+        assert_eq!(alerts[0]["history"], true);
+        assert_eq!(alerts[0]["desktop"], false);
+        assert_eq!(alerts[1]["desktop"], true);
+        assert_eq!(alerts[1]["history"], false);
+        assert!(
+            !events(&view(2, true, false), &view(3, false, false), "bitbucket")
+                .iter()
+                .any(|e| e["kind"] == "notifyApprovalReached")
+        );
+        assert!(events(&after, &after, "bitbucket").is_empty());
+        assert!(events(&V::Null, &after, "bitbucket").is_empty());
+        let mut offline = before.clone();
+        offline["bitbucket"]["error"] = json!("offline");
+        assert!(
+            !events(&offline, &after, "bitbucket")
+                .iter()
+                .any(|e| e["kind"] == "notifyApprovalReached")
+        );
+        assert!(
+            !events(&after, &view(3, false, false), "bitbucket")
+                .iter()
+                .any(|e| e["kind"] == "notifyApprovalReached")
+        );
+        assert_eq!(
+            view(2, true, false)["bitbucket"]["rows"][0]["status"],
+            "Нужны правки"
+        );
+        assert!(events(&view(1, false, true), &after, "bitbucket").is_empty());
+        let mut changed = before.clone();
+        changed["options"]["approvalTarget"] = json!(4);
+        assert!(
+            !events(&changed, &after, "bitbucket")
+                .iter()
+                .any(|e| e["kind"] == "notifyApprovalReached")
+        );
+    }
+
+    #[test]
+    fn all_reviewers_and_fixed_modes_preserve_real_vote_counts() {
+        let data = json!({"bitbucket":{"rows":[{"approved":1,"reviewers":1,"status":"Одобрен"},{"approved":0,"reviewers":0,"status":"Без ревьюеров"}]}});
+        let mut ui = Preferences {
+            options: crate::preferences::defaults(),
+            ..Default::default()
+        };
+        let snapshot = dashboard(&data, &V::Null, &ui);
+        assert_eq!(snapshot["bitbucket"]["rows"][0]["approvalReached"], true);
+        assert_eq!(snapshot["bitbucket"]["rows"][1]["approvalReached"], false);
+        ui.options["approvalMode"] = json!("fixed");
+        let v = dashboard(&data, &V::Null, &ui);
+        assert_eq!(v["bitbucket"]["rows"][0]["approvalReached"], false);
+        assert_eq!(v["bitbucket"]["rows"][0]["status"], "На ревью");
+        assert_eq!(v["bitbucket"]["rows"][0]["approvalGoal"], 2);
+    }
+
     #[test]
     fn joins_filters_and_groups() {
         let data = json!({"jira":{"rows":[{"id":"EX-2","group":"done"},{"id":"EX-3","group":"review","parent":"EX-2"},{"id":"EX-4","parent":"OTHER-1"}]},
@@ -747,6 +896,11 @@ mod tests {
         );
 
         p.options["showNested"] = json!(true);
+        let mut hidden_workers = p.clone();
+        hidden_workers.options["showOrchestrated"] = json!(false);
+        let visible = sessions(&feed, &hidden_workers);
+        assert!(visible.iter().all(|r| r["client"] != "routes"));
+        assert!(visible.iter().any(|r| r["identity"] == "mcp-1"));
         let shown_nested = dashboard(&data, &feed, &p);
         assert_eq!(rows(&shown_nested["feed"]).len(), 9);
         assert_eq!(shown_nested["live"], 2);
