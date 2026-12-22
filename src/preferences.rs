@@ -14,7 +14,7 @@ pub fn defaults() -> V {
     json!({
         "barIssues":true,"barPrs":true,"barAgents":true,"barAttention":true,"showDrafts":false,
         "showDone":true,"showBlocked":true,"showReview":true,"showActive":true,"showTodo":true,
-        "showUnlinked":true,"showNested":true,"showFinished":true,"showRead":true,"showArchived":false,
+        "showUnlinked":true,"showNested":false,"showFinished":true,"showRead":true,"showArchived":false,
         "showNames":true,"showBranch":true,"showProject":true,"showModel":true,"showActivity":true,"showAgentState":true,
         "notifyBuildSuccess":true,"notifyBuildFailure":true,"notifyAgentDone":true,"notifyAgentWaiting":true,
         "notifyReview":false,"notifyInBar":true,"notifyDesktop":false,"rememberTab":true,"animateTabs":true,"showAgents":true,
@@ -104,11 +104,22 @@ impl Preferences {
         let mut ui = Self::dir()
             .ok()
             .and_then(|d| fs::read(d.join("ui.json")).ok())
-            .and_then(|data| serde_json::from_slice::<Self>(&data).ok())
+            .and_then(|data| Self::decode(&data))
             .unwrap_or_default();
         ui.options = clean(&ui.options);
         ui.tab = ui.tab.min(2);
         ui
+    }
+    fn decode(data: &[u8]) -> Option<Self> {
+        let saved: V = serde_json::from_slice(data).ok()?;
+        let legacy = saved.get("version").is_none();
+        let mut ui = serde_json::from_value::<Self>(saved).ok()?;
+        // v0.3 persisted showNested=true even if the user never touched it.
+        // Keep this release's opt-in separate from that old default.
+        if legacy && let Some(options) = ui.options.as_object_mut() {
+            options.remove("showNested");
+        }
+        Some(ui)
     }
     pub fn mark(&mut self, row: &V, mode: &str) -> Result<()> {
         let id = row["identity"].as_str().context("session")?;
@@ -145,7 +156,9 @@ impl Preferences {
             .mode(0o600)
             .open(&tmp)?;
         let result = (|| -> Result<()> {
-            file.write_all(&serde_json::to_vec(self)?)?;
+            let mut stored = serde_json::to_value(self)?;
+            stored["version"] = json!(1);
+            file.write_all(&serde_json::to_vec(&stored)?)?;
             fs::rename(&tmp, dir.join("ui.json"))?;
             Ok(())
         })();
@@ -165,4 +178,20 @@ fn settings_allowlist() {
     assert_eq!(p["groupMode"], "thread");
     assert_eq!(p["noticeSeconds"], 120);
     assert_eq!(p["hiddenProviders"], json!(["claude"]));
+}
+
+#[test]
+fn nested_agents_hidden_by_default_and_opt_in_preserved() {
+    assert_eq!(defaults()["showNested"], false);
+    assert_eq!(clean(&json!({}))["showNested"], false);
+    assert_eq!(clean(&json!({"showNested": "yes"}))["showNested"], false);
+    assert_eq!(clean(&json!({"showNested": true}))["showNested"], true);
+    let legacy =
+        Preferences::decode(br#"{"options":{"showNested":true,"showAgents":false},"tab":1}"#)
+            .unwrap();
+    assert_eq!(clean(&legacy.options)["showNested"], false);
+    assert_eq!(legacy.options["showAgents"], false);
+    assert_eq!(legacy.tab, 1);
+    let chosen = Preferences::decode(br#"{"version":1,"options":{"showNested":true}}"#).unwrap();
+    assert_eq!(clean(&chosen.options)["showNested"], true);
 }

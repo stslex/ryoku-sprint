@@ -4,7 +4,7 @@
 
 pkgs.rustPlatform.buildRustPackage {
   pname = "sprintctl";
-  version = "0.3.0";
+  version = "0.4.0";
   src = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [
@@ -32,6 +32,7 @@ pkgs.rustPlatform.buildRustPackage {
       pkgs.lib.makeBinPath [
         pkgs.sqlite
         pkgs.git
+        pkgs.curl
         pkgs.procps
       ]
     }")

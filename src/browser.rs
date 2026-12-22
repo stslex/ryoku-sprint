@@ -1,10 +1,7 @@
 use crate::{Msg, Proxy, Service, Target};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use sprintctl::{
-    api::{LOGIN, OFFLINE, Reply},
-    config::Profile,
-};
+use sprintctl::api::{LOGIN, OFFLINE, Reply};
 use std::path::Path;
 use tao::{
     dpi::LogicalSize,
@@ -13,23 +10,18 @@ use tao::{
 use url::Url;
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
-// Only the bundled, non-navigable form has an IPC bridge. The login window never does.
+// No IPC bridge or injected scripts on sign-in pages.
 pub struct Page {
     pub view: WebView,
     pub window: Window,
 }
 
 fn page(target: &Target, builder: WebViewBuilder<'_>, title: &str, visible: bool) -> Result<Page> {
-    let (width, height) = if title == "Sprint" {
-        (660, 760)
-    } else {
-        (950, 740)
-    };
     let window = WindowBuilder::new()
         .with_title(title)
         .with_visible(visible)
         .with_focused(visible)
-        .with_inner_size(LogicalSize::new(width, height))
+        .with_inner_size(LogicalSize::new(950, 740))
         .build(target)?;
     let builder = builder
         .with_devtools(false)
@@ -43,20 +35,6 @@ fn page(target: &Target, builder: WebViewBuilder<'_>, title: &str, visible: bool
     #[cfg(target_os = "macos")]
     let view = builder.build(&window)?;
     Ok(Page { view, window })
-}
-
-pub fn settings(target: &Target, proxy: Proxy) -> Result<Page> {
-    let builder = WebViewBuilder::new()
-        .with_incognito(true)
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .with_navigation_handler(|s| s == "about:blank")
-        .with_html(include_str!("setup.html"))
-        .with_ipc_handler(move |req| {
-            if let Ok(value) = serde_json::from_str::<Value>(req.body()) {
-                let _ = proxy.send_event(Msg::Form(value));
-            }
-        });
-    page(target, builder, "Sprint", true)
 }
 
 pub struct Store {
@@ -99,6 +77,7 @@ impl Store {
         };
         builder
     }
+    #[cfg(target_os = "linux")]
     pub fn clear(&mut self, target: &Target) -> Result<()> {
         page(target, self.builder(), "Sprint", false)?
             .view
@@ -170,21 +149,6 @@ impl Store {
             });
         page(target, builder, "Sprint API", false)
     }
-}
-
-pub fn service_for(profile: &Profile, url: &str) -> Result<Service> {
-    ensure!(url.starts_with("https://"));
-    sprintctl::config::SERVICES
-        .into_iter()
-        .filter(|s| {
-            let base = profile.base(s);
-            !base.is_empty()
-                && url
-                    .strip_prefix(base)
-                    .is_some_and(|tail| tail.starts_with('/'))
-        })
-        .max_by_key(|s| profile.base(s).len())
-        .context("unknown endpoint")
 }
 
 pub fn read_json(view: &WebView, proxy: Proxy, id: u64, url: &str) -> Result<()> {

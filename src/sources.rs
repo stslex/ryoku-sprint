@@ -22,20 +22,75 @@ fn query(path: &Path, sql: &str) -> Option<Vec<V>> {
     }
 }
 
+// Roles and spawn edges are absent for some internal Codex workers. Inspect the
+// structured source as well, both in the full query and in the old-schema path.
 const CODEX: &str = r#"SELECT t.id, t.name title, t.cwd, t.git_branch branch, t.agent_role phase,
  t.agent_nickname nickname, t.model, t.reasoning_effort effort, t.tokens_used tokens, t.updated_at updated,
+ t.source, t.thread_source kind,
  CASE WHEN t.source='cli' THEN 'codex-cli' ELSE 'codex' END provider,
  coalesce(e.parent_thread_id,t.attached_thread_parent_id) parent,
  CASE WHEN t.archived THEN 'archived' WHEN r.first_unread_turn IS NOT NULL THEN 'unread'
  WHEN r.thread_id IS NOT NULL THEN 'read' ELSE 'idle' END raw
  FROM threads t LEFT JOIN thread_spawn_edges e ON e.child_thread_id=t.id
  LEFT JOIN thread_read_receipts r ON r.thread_id=t.id
+ WHERE coalesce(t.thread_source,'') <> 'guardian_review'
  ORDER BY t.updated_at DESC LIMIT 100"#;
-const AGY: &str = r#"SELECT conversation_id id, title, CASE WHEN json_valid(workspace_uris) THEN json_extract(workspace_uris,'$[0]') END cwd,
+fn legacy_codex(sql: &str) -> String {
+    sql.replace("t.thread_source kind,", "").replace(
+        "WHERE coalesce(t.thread_source,'') <> 'guardian_review'",
+        "",
+    )
+}
+
+fn codex_index(home: &Path) -> PathBuf {
+    env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("state_5.sqlite")
+}
+
+// A loaded thread can be outside the recent non-internal page. Check IDs with
+// missing live classifications against the index before admitting them.
+pub fn guardian_ids<'a>(ids: impl Iterator<Item = &'a str>) -> std::collections::BTreeSet<String> {
+    let mut hidden = std::collections::BTreeSet::new();
+    let Some(home) = dirs::home_dir() else {
+        return hidden;
+    };
+    let path = codex_index(&home);
+    if !path.is_file() {
+        return hidden;
+    }
+    let ids = ids
+        .filter(|id| crate::agents::valid_id(id))
+        .collect::<Vec<_>>();
+    for batch in ids.chunks(100) {
+        let sql = format!(
+            "SELECT id FROM threads WHERE thread_source = 'guardian_review' AND id IN ('{}')",
+            batch.join("','")
+        );
+        for row in query(&path, &sql).unwrap_or_default() {
+            if let Some(id) = row["id"].as_str() {
+                hidden.insert(id.to_owned());
+            }
+        }
+    }
+    hidden
+}
+
+const AGY_OWNER: &str = r#"source='CORTEX_TRAJECTORY_SOURCE_CLI' explicit_cli,
+ CASE WHEN source='CORTEX_TRAJECTORY_SOURCE_CLI' OR rtrim(app_data_dir,'/') LIKE '%antigravity-cli' THEN 'agy'
+ WHEN rtrim(app_data_dir,'/') LIKE '%antigravity' THEN 'antigravity' END owner,"#;
+const AGY: &str = r#"conversation_id id, title, CASE WHEN json_valid(workspace_uris) THEN json_extract(workspace_uris,'$[0]') END cwd,
  CAST(strftime('%s',last_modified_time) AS INT) updated, step_count steps,
  parent_conversation_id parent, nesting_depth depth, agent_name phase,
  CASE WHEN killed THEN 'interrupted' ELSE status END raw
  FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 50"#;
+
+fn antigravity_query(path: &Path) -> Option<Vec<V>> {
+    // Older indexes have no owner metadata. Keep the client from the index.
+    query(path, &format!("SELECT {AGY_OWNER} {AGY}"))
+        .or_else(|| query(path, &format!("SELECT {AGY}")))
+}
 const HERMES: &str = r#"SELECT id,title,cwd,git_branch branch,model,parent_session_id parent,
  CAST(coalesce(last_activity_at,ended_at,started_at) AS INT) updated, source phase,
  input_tokens+output_tokens tokens,tool_call_count steps,
@@ -72,6 +127,8 @@ fn basic_codex(path: &Path) -> Option<Vec<V>> {
         ("agent_role", "agent_role phase"),
         ("updated_at", "updated_at updated"),
         ("model", "model"),
+        ("source", "source"),
+        ("thread_source", "thread_source kind"),
         (
             "attached_thread_parent_id",
             "attached_thread_parent_id parent",
@@ -94,9 +151,17 @@ fn basic_codex(path: &Path) -> Option<Vec<V>> {
     } else {
         ""
     };
+    let visible = if has("thread_source") {
+        "WHERE coalesce(thread_source,'') <> 'guardian_review'"
+    } else {
+        ""
+    };
     query(
         path,
-        &format!("SELECT {} FROM threads {order} LIMIT 100", fields.join(",")),
+        &format!(
+            "SELECT {} FROM threads {visible} {order} LIMIT 100",
+            fields.join(",")
+        ),
     )
 }
 
@@ -104,14 +169,11 @@ fn indexes(home: &Path) -> Vec<(PathBuf, &'static str, &'static str, &'static st
     let data = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"));
-    let codex = env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".codex"));
     let hermes = env::var_os("HERMES_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".hermes"));
     let mut list = vec![
-        (codex.join("state_5.sqlite"), "codex", "", CODEX),
+        (codex_index(home), "codex", "", CODEX),
         (
             home.join(".gemini/antigravity/conversation_summaries.db"),
             "antigravity",
@@ -190,6 +252,7 @@ fn claude(home: &Path, items: &mut Vec<V>) {
             raw = "done";
         }
         items.push(json!({"provider":"claude","id":v["sessionId"],"title":v["name"],"cwd":v["cwd"],
+            "parent":v["parentSessionId"],"nested":v["kind"]=="subagent",
             "raw":raw,"updated":if updated>10000000000{updated/1000}else{updated},"phase":v["kind"]}));
     }
 }
@@ -243,13 +306,14 @@ pub fn metadata(offline: &mut Vec<&'static str>) -> Vec<V> {
         if !path.is_file() {
             continue;
         }
-        let Some(mut rows) = query(&path, sql).or_else(|| {
-            if provider == "codex" {
-                basic_codex(&path)
-            } else {
-                None
-            }
-        }) else {
+        let rows = match provider {
+            "antigravity" => antigravity_query(&path),
+            "codex" => query(&path, sql)
+                .or_else(|| query(&path, &legacy_codex(sql)))
+                .or_else(|| basic_codex(&path)),
+            _ => query(&path, sql),
+        };
+        let Some(mut rows) = rows else {
             if !offline.contains(&provider) {
                 offline.push(provider);
             }
@@ -278,6 +342,9 @@ pub fn metadata(offline: &mut Vec<&'static str>) -> Vec<V> {
                 r["provider"] = json!("zai");
             }
             if provider == "antigravity" {
+                if matches!(r["owner"].as_str(), Some("agy" | "antigravity")) {
+                    r["client"] = r["owner"].clone();
+                }
                 if let Some(path) = r["cwd"]
                     .as_str()
                     .and_then(|s| url::Url::parse(s).ok())
@@ -304,31 +371,54 @@ mod tests {
     fn antigravity_keeps_rows_with_incomplete_workspace_metadata() {
         let sql = format!(
             r#"WITH conversation_summaries(conversation_id,title,workspace_uris,last_modified_time,
-        step_count,parent_conversation_id,nesting_depth,agent_name,killed,status,preview) AS (VALUES
-        ('abc','Review','["file:///tmp/demo"]','2026-03-01 15:10:00',2,null,0,'assistant',0,'CASCADE_RUN_STATUS_RUNNING','private'),
-        ('def','Follow-up','',null,1,'abc',1,null,0,'CASCADE_RUN_STATUS_IDLE','private')) {AGY}"#
+        step_count,parent_conversation_id,nesting_depth,agent_name,killed,status,preview,source,app_data_dir) AS (VALUES
+        ('abc','Review','["file:///tmp/demo"]','2026-03-01 15:10:00',2,null,0,'assistant',0,'CASCADE_RUN_STATUS_RUNNING','private','CORTEX_TRAJECTORY_SOURCE_CLI',null),
+        ('def','Follow-up','',null,1,'abc',1,null,0,'CASCADE_RUN_STATUS_IDLE','private','','/tmp/antigravity/')) SELECT {AGY_OWNER} {AGY}"#
         );
         let rows = query(Path::new(":memory:"), &sql).unwrap();
         assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["owner"], "agy");
+        assert_eq!(rows[0]["explicit_cli"], 1);
+        assert_eq!(rows[1]["owner"], "antigravity");
         assert!(rows[1]["cwd"].is_null());
         assert_eq!(rows[1]["parent"], "abc");
         assert!(rows[0].get("preview").is_none());
+        let old = sql
+            .replace(",source,app_data_dir", "")
+            .replace(",'CORTEX_TRAJECTORY_SOURCE_CLI',null", "")
+            .replace(",'','/tmp/antigravity/'", "")
+            .replace(AGY_OWNER, "");
+        let legacy = query(Path::new(":memory:"), &old).unwrap();
+        assert_eq!(legacy.len(), 2);
+        assert_eq!(legacy[1]["parent"], "abc");
+        assert!(legacy[0].get("owner").is_none());
     }
     #[test]
     fn codex_receipts_and_nested_sessions() {
         let sql = format!(
             r#"WITH threads(id,name,cwd,git_branch,agent_role,agent_nickname,model,reasoning_effort,tokens_used,
-        updated_at,source,attached_thread_parent_id,archived,first_user_message) AS
-        (VALUES ('a','Fix crash','/tmp','feat/EX-33',null,null,'agent','high',120,12,'cli',null,0,'private'),
-        ('b','Root cause','/tmp',null,'review',null,'agent','high',20,10,'vscode',null,0,'private')),
+        updated_at,source,attached_thread_parent_id,archived,first_user_message,thread_source) AS
+        (VALUES ('a','Fix crash','/tmp','feat/EX-33',null,null,'agent','high',120,12,'cli',null,0,'private','user'),
+        ('c','Internal',null,null,null,null,null,null,null,14,'exec',null,0,'private','guardian_review'),
+        ('b','Root cause','/tmp',null,'review',null,'agent','high',20,10,'vscode',null,0,'private','subagent')),
         thread_spawn_edges(child_thread_id,parent_thread_id) AS (VALUES('b','a')),
         thread_read_receipts(thread_id,first_unread_turn) AS (VALUES ('a',1),('b',null)) {CODEX}"#
         );
         let r = query(Path::new(":memory:"), &sql).unwrap();
+        assert_eq!(r.len(), 2);
         assert_eq!(r[0]["raw"], "unread");
         assert_eq!(r[0]["provider"], "codex-cli");
         assert_eq!(r[1]["raw"], "read");
         assert_eq!(r[1]["parent"], "a");
         assert!(!json!(r).to_string().contains("private"));
+        let old = legacy_codex(&sql)
+            .replace(",thread_source)", ")")
+            .replace(",'user')", ")")
+            .replace(",'guardian_review')", ")")
+            .replace(",'subagent')", ")");
+        let legacy = query(Path::new(":memory:"), &old).unwrap();
+        assert_eq!(legacy[1]["raw"], "unread");
+        assert_eq!(legacy[2]["raw"], "read");
+        assert_eq!(legacy[2]["parent"], "a");
     }
 }

@@ -28,7 +28,7 @@ ShellRoot {
                 return {id: "MOB-" + id, title, group, status, url:"https://example.org/" + id};
             }
             const now = Math.floor(Date.now()/1000);
-            const sample = { configured:true, done:4, remaining:6, live:2,
+            const sample = { configured:true, done:4, remaining:6, live:1, sessionCount:2,
                 jira: {synced:now, names:["Mobile · Sprint 42"], url:"https://example.org/", rows:[
                     issue(804, "Добавить быстрый поиск по проектам", "active", "Development"),
                     issue(812, "Сохранять позицию прокрутки", "active", "Development"),

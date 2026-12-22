@@ -12,6 +12,9 @@ fn rows(v: &V) -> &[V] {
 fn key<'a>(v: &'a V, name: &str) -> &'a str {
     v[name].as_str().unwrap_or_default()
 }
+fn is_root_session(row: &V) -> bool {
+    row["nested"] != true && row["client"] != "process"
+}
 fn matches(a: &V, b: &V) -> bool {
     list(&a["keys"])
         .iter()
@@ -111,7 +114,7 @@ fn sessions(feed: &V, ui: &Preferences) -> Vec<V> {
         if hidden
             .iter()
             .any(|p| p == provider || (p == "routes" && r["client"] == "routes"))
-            || (s["showNested"] == false && r["nested"] == true)
+            || (s["showNested"] != true && r["nested"] == true)
             || (s["showUnlinked"] == false && list(&r["keys"]).is_empty())
         {
             continue;
@@ -166,9 +169,20 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
     let agents = sessions(feed, ui);
     let done = tasks.iter().filter(|t| t["group"] == "done").count();
     let remaining = tasks.len() - done;
-    let attention = prs.iter().filter(|p| p["attention"] == true).count();
+    let pr_attention = prs.iter().filter(|p| p["attention"] == true).count();
+    let agent_attention = agents
+        .iter()
+        .filter(|a| {
+            is_root_session(a) && matches!(key(a, "state"), "waiting" | "unread" | "failed")
+        })
+        .count();
+    let session_count = agents.iter().filter(|a| is_root_session(a)).count();
+    let live = agents
+        .iter()
+        .filter(|a| is_root_session(a) && a["live"] == true)
+        .count();
     let bar_pr = match key(s, "barPrMode") {
-        "attention" => attention,
+        "attention" => pr_attention,
         "running" | "failed" => prs
             .iter()
             .filter(|p| p["ci"]["state"] == s["barPrMode"])
@@ -199,8 +213,10 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
     model["remaining"] = json!(remaining);
     model["barIssues"] = json!(bar_issue);
     model["barPrs"] = json!(bar_pr);
-    model["attention"] = json!(attention);
-    model["live"] = json!(agents.iter().filter(|a| a["live"] == true).count());
+    model["attention"] = json!(pr_attention);
+    model["agentAttention"] = json!(agent_attention);
+    model["live"] = json!(live);
+    model["sessionCount"] = json!(session_count);
     model["feed"] = json!({"rows":agents,"offline":feed["offline"]});
     model["jira"]["rows"] = json!(tasks);
     model["bitbucket"]["rows"] = json!(prs);
@@ -240,9 +256,11 @@ pub fn remember_ci(before: &V, after: &mut V) {
 }
 
 // Visibility of completed rows is independent from completion alerts. Keep
-// provider, nesting, unlinked-work and name privacy settings for alerts.
+// provider, unlinked-work and name privacy settings for alerts, while excluding
+// nested children and non-session process fallbacks even if shown in the feed.
 pub fn agent_events(before: &V, after: &V, ui: &Preferences) -> Vec<V> {
     let mut alerts = ui.clone();
+    alerts.options["showNested"] = json!(false);
     alerts.options["showFinished"] = json!(true);
     alerts.options["showRead"] = json!(true);
     alerts.options["hiddenStates"] = json!([]);
@@ -287,9 +305,10 @@ pub fn events(before: &V, after: &V, source: &str) -> Vec<V> {
     if source == "feed" {
         let old: HashMap<_, _> = rows(&before[source])
             .iter()
+            .filter(|r| is_root_session(r))
             .map(|r| (key(r, "identity"), r))
             .collect();
-        for agent in rows(&after[source]) {
+        for agent in rows(&after[source]).iter().filter(|r| is_root_session(r)) {
             let Some(prev) = old.get(key(agent, "identity")) else {
                 continue;
             };
@@ -439,5 +458,156 @@ mod tests {
         assert!(events(&a, &a, "bitbucket").is_empty());
         a["options"]["notifyAgentDone"] = json!(false);
         assert!(events(&before, &a, "feed").is_empty());
+    }
+    #[test]
+    fn nested_and_process_rows_do_not_inflate_root_counts_or_break_links() {
+        let data = json!({
+            "jira": {"rows": [{"id": "EX-1", "title": "Main task", "group": "active", "url": "https://example.org/EX-1"}]},
+            "bitbucket": {"rows": [{"keys": ["EX-1"], "attention": true}]}
+        });
+        let feed = json!({
+            "rows": [
+                {"identity": "codex-1", "provider": "codex", "client": "codex", "keys": ["EX-1"], "live": true, "state": "running"},
+                {"identity": "codex-2", "provider": "codex", "client": "codex", "keys": ["EX-1"], "live": true, "state": "waiting"},
+                {"identity": "codex-3", "provider": "codex", "client": "codex", "keys": [], "live": false, "state": "unread"},
+                {"identity": "codex-4", "provider": "codex", "client": "codex", "keys": [], "live": false, "state": "failed"},
+                {"identity": "codex-5", "provider": "codex", "client": "codex", "keys": [], "live": false, "state": "ready"},
+                {"identity": "routes-1", "provider": "hermes", "client": "routes", "nested": true, "keys": ["EX-1"], "live": true, "state": "waiting"},
+                {"identity": "mcp-1", "provider": "codex", "client": "codex", "nested": true, "keys": ["EX-1"], "live": false, "state": "unread"},
+                {"identity": "child-1", "provider": "claude", "client": "claude", "nested": true, "keys": [], "live": false, "state": "failed"},
+                {"identity": "process-gemini-1", "provider": "gemini", "client": "process", "keys": ["EX-1"], "live": true, "state": "waiting"}
+            ]
+        });
+
+        let mut p = ui();
+        p.options["barPrMode"] = json!("attention");
+        let hidden_nested = dashboard(&data, &feed, &p);
+        assert_eq!(rows(&hidden_nested["feed"]).len(), 6);
+        assert_eq!(hidden_nested["live"], 2);
+        assert_eq!(hidden_nested["sessionCount"], 5);
+        assert_eq!(hidden_nested["agentAttention"], 3);
+        assert_eq!(hidden_nested["barPrs"], 1);
+        assert_eq!(
+            hidden_nested["jira"]["rows"][0]["workers"],
+            json!([0, 1, 5])
+        );
+        assert_eq!(
+            hidden_nested["bitbucket"]["rows"][0]["workers"],
+            json!([0, 1, 5])
+        );
+        assert_eq!(hidden_nested["feed"]["rows"][0]["issues"], json!([0]));
+        assert_eq!(
+            hidden_nested["feed"]["rows"][0]["issueLinks"][0]["id"],
+            "EX-1"
+        );
+
+        p.options["showNested"] = json!(true);
+        let shown_nested = dashboard(&data, &feed, &p);
+        assert_eq!(rows(&shown_nested["feed"]).len(), 9);
+        assert_eq!(shown_nested["live"], 2);
+        assert_eq!(shown_nested["sessionCount"], 5);
+        assert_eq!(shown_nested["agentAttention"], 3);
+        assert_eq!(shown_nested["barPrs"], 1);
+        assert_eq!(
+            shown_nested["jira"]["rows"][0]["workers"],
+            json!([0, 1, 5, 6, 8])
+        );
+        assert_eq!(shown_nested["feed"]["rows"][5]["issues"], json!([0]));
+        assert_eq!(
+            shown_nested["feed"]["rows"][5]["issueLinks"][0]["id"],
+            "EX-1"
+        );
+    }
+    #[test]
+    fn root_counts_track_visibility_and_marks() {
+        let feed = json!({
+            "rows": [
+                {"identity": "a", "provider": "codex", "client": "codex", "live": true, "state": "waiting", "updated": 5},
+                {"identity": "b", "provider": "codex", "client": "codex", "live": false, "state": "unread", "updated": 5},
+                {"identity": "c", "provider": "codex", "client": "codex", "live": false, "state": "failed", "updated": 5},
+                {"identity": "d", "provider": "codex", "client": "codex", "nested": true, "live": true, "state": "waiting", "updated": 5}
+            ]
+        });
+        let mut p = ui();
+        let initial = dashboard(&V::Null, &feed, &p);
+        assert_eq!(initial["live"], 1);
+        assert_eq!(initial["sessionCount"], 3);
+        assert_eq!(initial["agentAttention"], 3);
+
+        p.mark(&feed["rows"][1], "read").unwrap();
+        let read_marked = dashboard(&V::Null, &feed, &p);
+        assert_eq!(read_marked["sessionCount"], 3);
+        assert_eq!(read_marked["agentAttention"], 2);
+
+        p.mark(&feed["rows"][2], "archived").unwrap();
+        let archived = dashboard(&V::Null, &feed, &p);
+        assert_eq!(archived["sessionCount"], 2);
+        assert_eq!(archived["agentAttention"], 1);
+
+        p.options["showFinished"] = json!(false);
+        let no_finished = dashboard(&V::Null, &feed, &p);
+        assert_eq!(no_finished["live"], 1);
+        assert_eq!(no_finished["sessionCount"], 1);
+        assert_eq!(no_finished["agentAttention"], 1);
+
+        p.options["hiddenStates"] = json!(["waiting"]);
+        let all_hidden = dashboard(&V::Null, &feed, &p);
+        assert_eq!(all_hidden["live"], 0);
+        assert_eq!(all_hidden["sessionCount"], 0);
+        assert_eq!(all_hidden["agentAttention"], 0);
+
+        // Missing showNested option must still hide nested rows.
+        let bare = Preferences {
+            options: json!({}),
+            ..Default::default()
+        };
+        assert_eq!(rows(&dashboard(&V::Null, &feed, &bare)["feed"]).len(), 3);
+    }
+    #[test]
+    fn no_alerts_from_nested_or_process_rows_even_when_shown() {
+        let before = json!({
+            "rows": [
+                {"identity": "root-done", "provider": "codex", "client": "codex", "title": "RootDone", "live": true, "state": "running"},
+                {"identity": "root-wait", "provider": "codex", "client": "codex", "title": "RootWait", "live": true, "state": "running"},
+                {"identity": "child-done", "provider": "claude", "client": "claude", "title": "ChildDone", "nested": true, "live": true, "state": "running"},
+                {"identity": "route-wait", "provider": "hermes", "client": "routes", "title": "RouteWait", "nested": true, "live": true, "state": "running"},
+                {"identity": "mcp-fail", "provider": "codex", "client": "codex", "title": "McpFail", "nested": true, "live": true, "state": "running"},
+                {"identity": "proc-fail", "provider": "gemini", "client": "process", "title": "ProcFail", "live": true, "state": "running"},
+                {"identity": "proc-wait", "provider": "aider", "client": "process", "title": "ProcWait", "live": true, "state": "running"},
+                {"identity": "flip-nested", "provider": "codex", "client": "codex", "title": "FlipNested", "nested": true, "live": true, "state": "running"},
+                {"identity": "flip-proc", "provider": "gemini", "client": "process", "title": "FlipProc", "live": true, "state": "running"}
+            ]
+        });
+        let after = json!({
+            "rows": [
+                {"identity": "root-done", "provider": "codex", "client": "codex", "title": "RootDone", "live": false, "state": "ready"},
+                {"identity": "root-wait", "provider": "codex", "client": "codex", "title": "RootWait", "live": true, "state": "waiting"},
+                {"identity": "child-done", "provider": "claude", "client": "claude", "title": "ChildDone", "nested": true, "live": false, "state": "ready"},
+                {"identity": "route-wait", "provider": "hermes", "client": "routes", "title": "RouteWait", "nested": true, "live": true, "state": "waiting"},
+                {"identity": "mcp-fail", "provider": "codex", "client": "codex", "title": "McpFail", "nested": true, "live": false, "state": "failed"},
+                {"identity": "proc-fail", "provider": "gemini", "client": "process", "title": "ProcFail", "live": false, "state": "failed"},
+                {"identity": "proc-wait", "provider": "aider", "client": "process", "title": "ProcWait", "live": true, "state": "waiting"},
+                {"identity": "flip-nested", "provider": "codex", "client": "codex", "title": "FlipNested", "nested": false, "live": false, "state": "ready"},
+                {"identity": "flip-proc", "provider": "gemini", "client": "gemini", "title": "FlipProc", "live": false, "state": "ready"}
+            ]
+        });
+
+        let mut p = ui();
+        p.options["showNested"] = json!(true);
+
+        let via_agent_events = agent_events(&before, &after, &p);
+        assert_eq!(via_agent_events.len(), 2);
+        let texts: Vec<&str> = via_agent_events
+            .iter()
+            .filter_map(|n| n["text"].as_str())
+            .collect();
+        assert_eq!(texts, ["Готово · RootDone", "Ждёт ответа · RootWait"]);
+
+        let direct = events(
+            &json!({"options": p.options, "feed": before}),
+            &json!({"options": p.options, "feed": after}),
+            "feed",
+        );
+        assert_eq!(direct, via_agent_events);
     }
 }

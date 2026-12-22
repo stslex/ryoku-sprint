@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use url::Url;
 
 pub type Reply = Result<V, &'static str>;
-pub type Get<'a> = dyn Fn(&str) -> Reply + 'a;
+pub type Get<'a> = dyn Fn(&'static str, &str) -> Reply + 'a;
 pub const LOGIN: &str = "Войдите в сервис";
 pub const OFFLINE: &str = "Нет связи";
 const INVALID: &str = "Неожиданный ответ";
@@ -80,13 +80,13 @@ fn assigned(me: &V, user: &V) -> bool {
 }
 
 fn jira(base: &str, get: &Get) -> Reply {
-    let me = get(&format!("{base}/rest/api/2/myself"))?;
+    let me = get("jira", &format!("{base}/rest/api/2/myself"))?;
     if !assigned(&me, &me) {
         return Err(LOGIN);
     }
     let mut rows = vec![];
     let mut names = vec![];
-    let field_list = get(&format!("{base}/rest/api/2/field")).unwrap_or_default();
+    let field_list = get("jira", &format!("{base}/rest/api/2/field")).unwrap_or_default();
     let sprint = field_list
         .as_array()
         .and_then(|list| {
@@ -107,16 +107,19 @@ fn jira(base: &str, get: &Get) -> Reply {
     }
     let mut offset = 0;
     loop {
-        let page = get(&query(
-            base,
-            "/rest/api/2/search",
-            &[
-                ("jql", JQL),
-                ("fields", &fields),
-                ("startAt", &offset.to_string()),
-                ("maxResults", "100"),
-            ],
-        ))?;
+        let page = get(
+            "jira",
+            &query(
+                base,
+                "/rest/api/2/search",
+                &[
+                    ("jql", JQL),
+                    ("fields", &fields),
+                    ("startAt", &offset.to_string()),
+                    ("maxResults", "100"),
+                ],
+            ),
+        )?;
         let items = page["issues"].as_array().ok_or(INVALID)?;
         for item in items {
             let f = &item["fields"];
@@ -234,10 +237,13 @@ fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
     if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
-    let summary = get(&format!(
-        "{}/rest/build-status/1.0/commits/{sha}?limit=50",
-        profile.bitbucket
-    ))
+    let summary = get(
+        "bitbucket",
+        &format!(
+            "{}/rest/build-status/1.0/commits/{sha}?limit=50",
+            profile.bitbucket
+        ),
+    )
     .ok()?;
     let checks = summary["values"].as_array()?;
     // Drop earlier attempts of the same check before ranking competing checks.
@@ -270,7 +276,7 @@ fn build(profile: &Profile, p: &V, get: &Get) -> Option<V> {
     let details = if url.is_empty() {
         V::Null
     } else {
-        get(&format!("{url}/api/json?tree=building,result")).unwrap_or_default()
+        get("jenkins", &format!("{url}/api/json?tree=building,result")).unwrap_or_default()
     };
     let result = if details["building"] == true {
         "INPROGRESS"
@@ -310,9 +316,12 @@ fn pulls(profile: &Profile, get: &Get) -> Reply {
     let mut rows = vec![];
     let base = &profile.bitbucket;
     loop {
-        let page = get(&format!(
-            "{base}/rest/api/1.0/dashboard/pull-requests?role=AUTHOR&state=OPEN&limit=100&start={offset}"
-        ))?;
+        let page = get(
+            "bitbucket",
+            &format!(
+                "{base}/rest/api/1.0/dashboard/pull-requests?role=AUTHOR&state=OPEN&limit=100&start={offset}"
+            ),
+        )?;
         for p in page["values"].as_array().ok_or(INVALID)? {
             let mut row = pull(p, base)?;
             if rows.iter().any(|r: &V| r["url"] == row["url"]) {
@@ -341,15 +350,17 @@ fn pulls(profile: &Profile, get: &Get) -> Reply {
 pub fn verify(service: &str, profile: &Profile, get: &Get) -> Reply {
     let base = profile.base(service);
     let ok = match service {
-        "jira" => get(&format!("{base}/rest/api/2/myself"))?["self"].is_string(),
-        "bitbucket" => get(&format!(
-            "{base}/rest/api/1.0/dashboard/pull-requests?role=AUTHOR&state=OPEN&limit=1"
-        ))?["values"]
+        "jira" => get("jira", &format!("{base}/rest/api/2/myself"))?["self"].is_string(),
+        "bitbucket" => get(
+            "bitbucket",
+            &format!("{base}/rest/api/1.0/dashboard/pull-requests?role=AUTHOR&state=OPEN&limit=1"),
+        )?["values"]
             .is_array(),
         "jenkins" => {
-            let who = get(&format!(
-                "{base}/whoAmI/api/json?tree=authenticated,anonymous"
-            ))?;
+            let who = get(
+                "jenkins",
+                &format!("{base}/whoAmI/api/json?tree=authenticated,anonymous"),
+            )?;
             who["authenticated"] == true && who["anonymous"] == false
         }
         _ => false,
@@ -389,6 +400,26 @@ pub fn update(previous: &mut V, result: Reply) {
 mod tests {
     use super::*;
     #[test]
+    fn verification_keeps_service_identity_on_overlapping_paths() {
+        let p = Profile {
+            jira: "https://example.org".into(),
+            jenkins: "https://example.org/rest".into(),
+            ..Default::default()
+        }
+        .checked()
+        .unwrap();
+        verify("jira", &p, &|service, url| {
+            assert_eq!(service, "jira");
+            assert!(p.accepts(service, url));
+            assert!(p.accepts("jenkins", url));
+            Ok(json!({"self":"ok"}))
+        })
+        .unwrap();
+        assert!(!p.accepts("jira", "https://example.org.invalid/api"));
+        assert!(!p.accepts("jenkins", "https://example.org/restful/api"));
+        assert!(!p.accepts("bitbucket", "https://example.org/api"));
+    }
+    #[test]
     fn statuses() {
         for (name, category, want) in [
             ("Review", "new", "review"),
@@ -406,7 +437,7 @@ mod tests {
     }
     #[test]
     fn sprint_pages() {
-        let result=jira("https://example.org",&|url|{
+        let result=jira("https://example.org",&|_,url|{
             if url.ends_with("/myself"){return Ok(json!({"key":"mine"}));}
             if url.ends_with("/field"){return Ok(json!([{"id":"customfield_1","name":"Sprint"}]));}
             assert!(url.contains("openSprints") && url.contains("currentUser"));
@@ -419,17 +450,20 @@ mod tests {
     #[test]
     fn no_partial() {
         assert!(
-            jira("https://example.org", &|url| if url.ends_with("/myself") {
-                Ok(json!({"name":"me"}))
-            } else {
-                Ok(json!({"total":1,"issues":[]}))
-            })
+            jira(
+                "https://example.org",
+                &|_, url| if url.ends_with("/myself") {
+                    Ok(json!({"name":"me"}))
+                } else {
+                    Ok(json!({"total":1,"issues":[]}))
+                }
+            )
             .is_err()
         );
     }
     #[test]
     fn reporter_and_parent_are_not_assignees() {
-        let rows=jira("https://example.org",&|url|{
+        let rows=jira("https://example.org",&|_,url|{
             if url.ends_with("/myself"){return Ok(json!({"key":"mine","name":"me"}));}
             if url.ends_with("/field"){return Ok(json!([]));}
             Ok(json!({"total":4,"issues":[
@@ -450,7 +484,7 @@ mod tests {
             ..Default::default()
         };
         let sample = |date| {
-            build(&p,&json!({"fromRef":{"latestCommit":"abcdef123"}}),&|u|{
+            build(&p,&json!({"fromRef":{"latestCommit":"abcdef123"}}),&|_,u|{
             if u.contains("build-status"){return Ok(json!({"values":[
                 {"url":"https://ci.example.org/job/test/42","dateAdded":date,"state":"FAILED"},
                 {"url":"https://other.example.org","dateAdded":42,"state":"SUCCESSFUL"}
@@ -467,7 +501,7 @@ mod tests {
         let ci = build(
             &Profile::default(),
             &json!({"fromRef":{"latestCommit":"abcdef123"}}),
-            &|_| {
+            &|_, _| {
                 Ok(
                     json!({"values":[{"key":"build","state":"FAILED","dateAdded":1},
             {"key":"build","state":"SUCCESSFUL","dateAdded":2}]}),
@@ -482,7 +516,7 @@ mod tests {
         let ci = build(
             &Profile::default(),
             &json!({"fromRef":{"latestCommit":"abcdef123"}}),
-            &|url| {
+            &|_, url| {
                 assert!(url.contains("/rest/build-status/"));
                 Ok(json!({"values":[{"state":"INPROGRESS","url":"https://external.example.org"}]}))
             },
@@ -498,7 +532,8 @@ mod tests {
             jenkins: "https://ci.example.org".into(),
             ..Default::default()
         };
-        let result=pulls(&p,&|url|{
+        let result=pulls(&p,&|service,url|{
+            assert_eq!(service, if url.starts_with(&p.jenkins) {"jenkins"} else {"bitbucket"});
             if url.contains("build-status"){return Ok(json!({"values":[{"url":"https://ci.example.org/job/test/19/"}]}));}
             if url.starts_with(&p.jenkins){return Ok(json!({"result":"FAILURE"}));}
             assert!(url.contains("role=AUTHOR&state=OPEN"));
@@ -539,7 +574,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            verify("jenkins", &p, &|_| Ok(
+            verify("jenkins", &p, &|_, _| Ok(
                 json!({"authenticated":true,"anonymous":true})
             )),
             Err(LOGIN)

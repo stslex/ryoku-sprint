@@ -126,6 +126,7 @@ fn codex_row(t: &V) -> V {
     json!({"id":t["id"],"raw":raw,"liveSource":live_source,"provider":if source=="cli"{"codex-cli"}else{"codex"},
         "cwd":t["cwd"],"branch":t["gitInfo"]["branch"],"title":t["name"],"phase":role,
         "nested":!role.is_empty()||source.get("subAgent").is_some(),"parent":parent,"updated":t["updatedAt"],
+        "source":source,"kind":t["threadSource"],
         "model":t["model"],"nickname":t["agentNickname"]})
 }
 fn codex_socket() -> PathBuf {
@@ -188,7 +189,65 @@ fn codex() -> Result<Vec<V>> {
     Ok(rows)
 }
 
+// The app server and the local store use different spellings. Neither the
+// raw source nor its free-form "other" payload belongs in the dashboard.
+fn classify_codex(row: &mut V) -> bool {
+    let source = row
+        .as_object_mut()
+        .unwrap()
+        .remove("source")
+        .unwrap_or_default();
+    let parsed = source
+        .as_str()
+        .and_then(|s| serde_json::from_str::<V>(s).ok());
+    let src = parsed.as_ref().unwrap_or(&source);
+    let child = src.get("subAgent").or_else(|| src.get("subagent"));
+    let kind = row
+        .as_object_mut()
+        .unwrap()
+        .remove("kind")
+        .unwrap_or_default();
+    if kind == "guardian_review"
+        || kind == "guardianReview"
+        || child
+            .is_some_and(|c| matches!(c["other"].as_str(), Some("guardian" | "guardian_review")))
+    {
+        return false;
+    }
+    if child.is_some()
+        || matches!(kind.as_str(), Some("subagent" | "subAgent"))
+        || matches!(
+            src.as_str(),
+            Some(
+                "subAgent"
+                    | "subagent"
+                    | "subAgentReview"
+                    | "subAgentThreadSpawn"
+                    | "subAgentOther"
+                    | "mcp"
+            )
+        )
+    {
+        row["nested"] = json!(true);
+    }
+    if string(row, "parent").is_empty()
+        && let Some(id) = child
+            .and_then(|v| {
+                v.pointer("/thread_spawn/parent_thread_id")
+                    .or_else(|| v.pointer("/threadSpawn/parentThreadId"))
+            })
+            .and_then(V::as_str)
+        && valid_id(id)
+    {
+        row["parent"] = json!(id);
+    }
+    true
+}
+
 fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
+    if matches!(string(&v, "provider"), "codex" | "codex-cli") && !classify_codex(&mut v) {
+        return None;
+    }
     let id = string(&v, "id").to_owned();
     if !valid_id(&id) {
         return None;
@@ -283,7 +342,7 @@ fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
     let open = match client.as_str() {
         "codex" | "codex-cli" | "opencode" | "opencode-stable" => "Открыть чат",
         "routes" => "Открыть Agent Routes",
-        "antigravity" => "Открыть Antigravity",
+        "antigravity" => "Показать окно Antigravity Hub",
         "zai" => "Открыть ZCode",
         "hermes" | "hermes-profile" | "agy" | "claude" | "copilot" | "gemini" => {
             "Продолжить в терминале"
@@ -291,6 +350,7 @@ fn normalize(mut v: V, branches: &mut BTreeMap<PathBuf, String>) -> Option<V> {
         _ => "",
     };
     let nested = v["nested"] == true
+        || client == "routes"
         || !string(&v, "parent").is_empty()
         || (client.starts_with("codex") && !string(&v, "phase").is_empty());
     if string(&v, "name").is_empty() {
@@ -318,9 +378,67 @@ pub struct Feed {
     targets: BTreeMap<String, (PathBuf, String)>,
 }
 
+// Hub and CLI mirror each other's conversations. Prefer the actual owner
+// for launching, the latest known status for display and retain parentage.
+fn merge_antigravity(items: &mut Vec<V>) {
+    let mut conversations: BTreeMap<String, V> = BTreeMap::new();
+    items.retain_mut(|item| {
+        if !matches!(string(item, "client"), "agy" | "antigravity") {
+            return true;
+        }
+        let id = string(item, "id").to_owned();
+        let mut row = item.take();
+        if let Some(old) = conversations.remove(&id) {
+            let rank = |r: &V| {
+                (
+                    !string(r, "raw").is_empty(),
+                    r["updated"].as_i64().unwrap_or(0),
+                    matches!(
+                        string(r, "raw"),
+                        "CASCADE_RUN_STATUS_RUNNING"
+                            | "CASCADE_RUN_STATUS_WAITING_FOR_USER"
+                            | "running"
+                            | "waiting"
+                    ),
+                    !string(r, "owner").is_empty(),
+                )
+            };
+            let other = if rank(&old) > rank(&row) {
+                std::mem::replace(&mut row, old)
+            } else {
+                old
+            };
+            for key in ["title", "cwd", "parent", "owner"] {
+                if string(&row, key).is_empty() && !string(&other, key).is_empty() {
+                    row[key] = other[key].clone();
+                }
+            }
+            if other["nested"] == true {
+                row["nested"] = json!(true);
+            }
+            if other["explicit_cli"] == 1 {
+                row["explicit_cli"] = json!(1);
+            }
+        }
+        if row["explicit_cli"] == 1 {
+            row["owner"] = json!("agy");
+        }
+        if !string(&row, "owner").is_empty() {
+            row["client"] = row["owner"].clone();
+        }
+        conversations.insert(id, row);
+        false
+    });
+    items.extend(conversations.into_values().map(|mut row| {
+        row.as_object_mut().unwrap().remove("explicit_cli");
+        row
+    }));
+}
+
 pub fn read() -> Feed {
     let mut offline = Vec::new();
     let mut items = sources::metadata(&mut offline);
+    merge_antigravity(&mut items);
     let mut index: BTreeMap<String, usize> = items
         .iter()
         .enumerate()
@@ -330,9 +448,24 @@ pub fn read() -> Feed {
     if codex_socket().exists() {
         match codex() {
             Ok(rows) => {
+                let hidden = sources::guardian_ids(
+                    rows.iter()
+                        .filter(|r| r["kind"].as_str().is_none_or(str::is_empty))
+                        .map(|r| string(r, "id"))
+                        .filter(|id| !index.contains_key(*id)),
+                );
                 for r in rows {
+                    if hidden.contains(string(&r, "id")) {
+                        continue;
+                    }
                     if let Some(i) = index.remove(string(&r, "id")) {
                         let old = &mut items[i];
+                        // Preserve the local worker classification even for
+                        // app-server versions that omit source details.
+                        if !classify_codex(old) {
+                            *old = json!({});
+                            continue;
+                        }
                         for (key, value) in r.as_object().unwrap() {
                             if (key == "raw"
                                 && value == "idle"
@@ -391,6 +524,7 @@ pub fn read() -> Feed {
         })
         .collect();
     let scope = |r: &V| match string(r, "client") {
+        "agy" => "antigravity".to_owned(),
         "codex-cli" => "codex".to_owned(),
         s => s.to_owned(),
     };
@@ -417,12 +551,59 @@ pub fn read() -> Feed {
     }
 }
 
+fn hub_window(windows: &V, title: &str) -> Option<u64> {
+    windows
+        .as_array()?
+        .iter()
+        .filter(|w| {
+            matches!(
+                string(w, "app_id").to_ascii_lowercase().as_str(),
+                "antigravity-app" | "antigravity-hub" | "antigravity"
+            )
+        })
+        .max_by_key(|w| {
+            (
+                !title.is_empty() && string(w, "title").contains(title),
+                w["is_focused"] == true,
+            )
+        })
+        .and_then(|w| w["id"].as_u64())
+}
+
+fn hub_command(title: &str) -> Command {
+    if cfg!(target_os = "macos") {
+        let mut cmd = Command::new("open");
+        cmd.args(["-a", "Antigravity"]);
+        return cmd;
+    }
+    // Relaunching an already running Hub can exit successfully without
+    // activating its window, especially from a layer-shell panel.
+    if env::var_os("NIRI_SOCKET").is_some()
+        && let Ok(raw) = output(Command::new("niri").args(["msg", "-j", "windows"]))
+        && let Ok(windows) = serde_json::from_slice::<V>(&raw)
+        && let Some(id) = hub_window(&windows, title)
+    {
+        let mut cmd = Command::new("niri");
+        cmd.args(["msg", "action", "focus-window", "--id"])
+            .arg(id.to_string());
+        return cmd;
+    }
+    Command::new("antigravity")
+}
+
 impl Feed {
-    pub fn open(&self, row: &V) -> Result<std::process::Child> {
-        let (dir, profile) = self
-            .targets
-            .get(string(row, "identity"))
-            .context("expired session")?;
+    // Capture only the clicked session. Both window discovery and the launch
+    // itself may block on the compositor or filesystem.
+    pub fn opener(&self, row: &V) -> impl FnOnce() -> Result<Command> + Send + 'static {
+        let target = self.targets.get(string(row, "identity")).cloned();
+        let row = row.clone();
+        move || {
+            let (dir, profile) = target.context("expired session")?;
+            Self::command(&row, &dir, &profile)
+        }
+    }
+
+    fn command(row: &V, dir: &Path, profile: &str) -> Result<Command> {
         let id = string(row, "id");
         if !valid_id(id) {
             bail!("session")
@@ -443,7 +624,7 @@ impl Feed {
                 c.arg(link);
                 c
             }
-            "antigravity" => Command::new("antigravity"),
+            "antigravity" => hub_command(string(row, "title")),
             "zai" => Command::new("zcode"),
             "routes" => {
                 let mut c = Command::new("ryoku-shell");
@@ -478,18 +659,87 @@ impl Feed {
             }
             _ => bail!("unsupported"),
         };
-        let child = command
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        Ok(child)
+            .stderr(Stdio::null());
+        Ok(command)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn structured_orchestration_metadata_beats_missing_role_and_parent_edge() {
+        let mut row = json!({"provider":"codex","source":r#"{"subagent":{"thread_spawn":{"parent_thread_id":"p"}}}"#});
+        assert!(classify_codex(&mut row));
+        assert_eq!(row["parent"], "p");
+        assert_eq!(row["nested"], true);
+        assert!(row.get("source").is_none());
+        for mut internal in [
+            json!({"source":{"subAgent":{"other":"guardian"}}}),
+            json!({"kind":"guardian_review"}),
+            json!({"source":r#"{"subagent":{"other":"guardian"}}"#}),
+        ] {
+            assert!(!classify_codex(&mut internal));
+        }
+        let mut mcp = json!({"source":"mcp"});
+        assert!(classify_codex(&mut mcp));
+        assert_eq!(mcp["nested"], true);
+        let mut user = json!({"source":"vscode","kind":"user"});
+        assert!(classify_codex(&mut user));
+        assert_ne!(user["nested"], true);
+    }
+
+    #[test]
+    fn mirrored_conversations_have_one_owner_and_keep_parent() {
+        let mut rows = vec![
+            json!({"id":"same","client":"antigravity","owner":"agy","parent":"origin","raw":"idle","updated":3}),
+            json!({"id":"same","client":"agy","title":"A","raw":"running","updated":8}),
+            json!({"id":"other","client":"antigravity","title":"A","raw":"idle","updated":1}),
+            json!({"id":"same","provider":"codex"}),
+        ];
+        merge_antigravity(&mut rows);
+        assert_eq!(rows.len(), 3);
+        let a = rows.iter().find(|r| r["client"] == "agy").unwrap();
+        assert_eq!(a["parent"], "origin");
+        assert_eq!(a["raw"], "running");
+        assert_eq!(a["title"], "A");
+    }
+    #[test]
+    fn cli_origin_and_active_state_survive_conflicting_mirrors() {
+        let mut rows = vec![
+            json!({"id":"cli","client":"agy","owner":"agy","explicit_cli":1,"raw":"idle","updated":3}),
+            json!({"id":"cli","client":"antigravity","owner":"antigravity","raw":"running","updated":4}),
+            json!({"id":"gui","client":"antigravity","owner":"antigravity","raw":"CASCADE_RUN_STATUS_RUNNING","updated":4}),
+            json!({"id":"gui","client":"agy","owner":"antigravity","raw":"CASCADE_RUN_STATUS_IDLE","updated":4}),
+        ];
+        merge_antigravity(&mut rows);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["client"], "agy");
+        assert_eq!(rows[0]["raw"], "running");
+        assert_eq!(rows[1]["raw"], "CASCADE_RUN_STATUS_RUNNING");
+        assert!(rows[0].get("explicit_cli").is_none());
+    }
+    #[test]
+    fn opens_specific_cli_id_or_matching_hub_window() {
+        let windows = json!([{"id":9,"app_id":"other","title":"Chosen"},
+            {"id":10,"app_id":"Antigravity-App","title":"Chosen — Antigravity"},
+            {"id":11,"app_id":"antigravity-app","title":"Other","is_focused":true}]);
+        assert_eq!(hub_window(&windows, "Chosen"), Some(10));
+        assert_eq!(hub_window(&windows, ""), Some(11));
+        assert_eq!(hub_window(&json!([]), "Chosen"), None);
+        let mut feed = Feed::default();
+        feed.targets.insert("agy-abc".into(), Default::default());
+        let open = feed.opener(&json!({"identity":"agy-abc","id":"abc","client":"agy"}));
+        let cmd = open().unwrap();
+        assert_eq!(cmd.get_program(), "kitty");
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["--", "agy", "--conversation", "abc"]
+        );
+    }
     #[test]
     fn individual_chats() {
         let t = json!({"id":"aa-1","cwd":"/gone","source":"cli","name":"Investigate crash EX-42","status":{"type":"active","activeFlags":["waitingOnApproval"]},"preview":"PRIVATE"});

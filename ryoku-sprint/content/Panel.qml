@@ -30,11 +30,15 @@ Item {
         if (tab === 1)
             return split(prs, p => p.attention, "Требуют внимания", "Открытые");
         if (tab === 2) {
-            if (options.showAgentState === false) return agents.length ? [{label:"Сессии", rows:agents}] : [];
-            return [["waiting","Ждут ответа"],["running","В работе"],["unread","Непрочитанные"],
+            const primary = agents.filter(a => !a.nested && a.client !== "process");
+            const groups = options.showAgentState === false ? [{label:"Сессии", rows:primary}] :
+                [["waiting","Ждут ответа"],["running","В работе"],["unread","Непрочитанные"],
                 ["ready","Готовы к разбору"],["failed","Прерваны и ошибки"],["read","Просмотрены"],
                 ["unknown","Без сигнала о состоянии"],["archived","В архиве"]]
-                .map(([group,label])=>({group,label,rows:agents.filter(a=>a.state===group)})).filter(s=>s.rows.length);
+                .map(([group,label])=>({group,label,rows:primary.filter(a=>a.state===group)}));
+            groups.push({ label:"Подагенты и MCP", rows:agents.filter(a => a.nested) });
+            groups.push({ label:"Процессы без сессии", rows:agents.filter(a => !a.nested && a.client === "process") });
+            return groups.filter(s => s.rows.length);
         }
         return [["active", "В работе"], ["blocked", "Заблокированы"], ["review", "На ревью"],
                 ["todo", "В очереди"], ["done", "Готово"]].map(([group, label]) => ({
@@ -252,7 +256,7 @@ Item {
                 id: progress
                 anchors.right: parent.right
                 anchors.baseline: title.baseline
-                text: root.tab === 2 ? root.service.live + " активных" : root.tab === 1 && root.ready ?
+                text: root.tab === 2 ? "Активны " + root.service.live + " · Основных " + (root.service.snapshot.sessionCount ?? 0) : root.tab === 1 && root.ready ?
                     (root.service.snapshot.attention || 0) + " требуют внимания" :
                     root.jira.synced ? root.service.done + " / " + root.issues.length + " готово" : ""
                 color: Theme.accent
@@ -517,6 +521,7 @@ Item {
                 onClicked: {
                     if (entry.agent && entry.dataRow.open) {
                         root.service.session("open",entry.identity);
+                        root.pluginApi?.closePanel();
                     } else entry.toggle();
                 }
             }

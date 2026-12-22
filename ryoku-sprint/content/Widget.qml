@@ -14,7 +14,8 @@ Item {
     readonly property var service: pluginApi?.mainInstance
     readonly property var options: service?.options || ({})
     readonly property var snapshot: service?.snapshot || ({})
-    readonly property var notice: service?.notice
+    readonly property var notice: service?.launchError ?
+        ({ text: "Ошибка запуска агента", tab: 2 }) : service?.notice
     readonly property var metrics: {
         const items = [];
         if (options.barIssues !== false)
@@ -36,7 +37,7 @@ Item {
         anchors.centerIn: parent
         spacing: 9 * root.s
         Repeater {
-            model: root.notice ? [["notifications_active",root.notice.text]] : root.metrics
+            model: root.notice ? [[root.service?.launchError ? "error" : "notifications_active",root.notice.text]] : root.metrics
             delegate: Row {
                 required property var modelData
                 spacing: 4 * root.s

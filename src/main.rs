@@ -1,16 +1,17 @@
 mod browser;
+#[cfg(target_os = "linux")]
+mod settings;
 use anyhow::{Context, Result, ensure};
 use browser::{Page, Store};
 use serde_json::{Value as V, json};
+#[cfg(target_os = "linux")]
+use settings::Form;
 use sprintctl::{
     agents,
     api::{self, OFFLINE, Reply},
     config::{Profile, SERVICES},
 };
-use sprintctl::{
-    model,
-    preferences::{self, Preferences},
-};
+use sprintctl::{model, preferences::Preferences};
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
@@ -35,13 +36,25 @@ enum Msg {
     Setup,
     Refresh,
     Quit,
-    Form(V),
+    #[cfg(target_os = "linux")]
+    Save(Option<Service>),
+    #[cfg(target_os = "linux")]
+    Verify(Service),
+    #[cfg(target_os = "linux")]
+    Apply,
+    #[cfg(target_os = "linux")]
+    Defaults,
+    #[cfg(target_os = "linux")]
+    Forget,
+    #[cfg(target_os = "linux")]
+    CloseForm,
     Agents(bool),
     Feed(u64, agents::Feed),
     Control(String, String),
     LaunchFailed(u64),
-    Verified(u64, Service, bool),
-    Get(u64, String, Sender<Reply>),
+    #[cfg(target_os = "linux")]
+    Verified(u64, Service, Result<(), &'static str>, bool),
+    Get(u64, Service, String, Sender<Reply>),
     Loaded(u64, bool),
     Result(u64, Reply),
     LoginPage(u64, String, bool),
@@ -74,17 +87,18 @@ struct App {
     busy: usize,
     feed: agents::Feed,
     polling: bool,
-    form: Option<Page>,
+    #[cfg(target_os = "linux")]
+    form: Option<Form>,
     login: Option<Login>,
     queue: VecDeque<Service>,
     pending: HashMap<u64, Request>,
     stores: HashMap<Service, Store>,
 }
 
-fn get(proxy: &Proxy, generation: u64, url: &str) -> Reply {
+fn get(proxy: &Proxy, generation: u64, service: Service, url: &str) -> Reply {
     let (tx, rx) = mpsc::channel();
     proxy
-        .send_event(Msg::Get(generation, url.to_owned(), tx))
+        .send_event(Msg::Get(generation, service, url.to_owned(), tx))
         .map_err(|_| OFFLINE)?;
     rx.recv_timeout(Duration::from_secs(16))
         .unwrap_or(Err(OFFLINE))
@@ -118,19 +132,59 @@ impl App {
         model::remember_ci(&self.previous, &mut next);
         self.previous = next;
     }
-    fn notice(&self, text: &str) {
-        if let Some(page) = &self.form {
-            let _ = page
-                .view
-                .evaluate_script(&format!("message({})", json!(text)));
+    #[cfg(not(target_os = "linux"))]
+    fn setup(&mut self, _: &Target) -> Result<()> {
+        anyhow::bail!("Native settings require Ryoku on Linux")
+    }
+    fn has_form(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.form.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
-    fn setup(&mut self, target: &Target) -> Result<()> {
-        if let Some(page) = self.login.as_ref().map(|l| &l.page).or(self.form.as_ref()) {
-            page.window.set_focus();
-        } else {
-            self.form = Some(browser::settings(target, self.proxy.clone())?);
+    fn notice(&self, text: &str) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = text;
+        #[cfg(target_os = "linux")]
+        if let Some(form) = &self.form {
+            form.notice(text);
         }
+    }
+    #[cfg(target_os = "linux")]
+    fn setup(&mut self, target: &Target) -> Result<()> {
+        if let Some(login) = &self.login {
+            login.page.window.set_focus();
+            return Ok(());
+        }
+        if let Some(form) = &self.form {
+            form.window.set_focus();
+            return Ok(());
+        }
+        let saved = Profile::load();
+        let locked = saved.is_err();
+        if let Ok(p) = saved {
+            let profile = p.unwrap_or_default();
+            if self.profile != profile || self.data["error"] == "Разблокируйте связку ключей"
+            {
+                self.reset();
+                self.profile = profile;
+                if self.watch {
+                    self.refresh();
+                }
+            }
+        }
+        let form = Form::new(
+            target,
+            self.proxy.clone(),
+            &self.profile,
+            &self.ui.options,
+            locked,
+        )?;
+        self.form = Some(form);
         Ok(())
     }
     fn reset(&mut self) {
@@ -151,7 +205,14 @@ impl App {
         }
         Ok(self.stores.get_mut(s).unwrap())
     }
+    #[cfg(target_os = "linux")]
     fn replace(&mut self, target: &Target, next: Profile) -> Result<()> {
+        // A locked keyring must leave the working profile and WebKit sessions intact.
+        if next == Profile::default() {
+            Profile::forget()?;
+        } else if next != self.profile {
+            next.save()?;
+        }
         self.reset();
         for service in SERVICES {
             if self.profile.base(service) != next.base(service) || next == Profile::default() {
@@ -163,108 +224,75 @@ impl App {
                 }
             }
         }
-        if next == Profile::default() {
-            Profile::forget()?;
-        } else {
-            next.save()?;
-        }
         self.profile = next;
         self.emit();
         Ok(())
     }
-    fn handle_form(&mut self, target: &Target, v: V) -> Result<()> {
-        let Some(form) = self.form.as_ref() else {
+    #[cfg(target_os = "linux")]
+    fn save_form(&mut self, target: &Target, selected: Option<Service>) -> Result<()> {
+        if let Some(login) = &self.login {
+            login.page.window.set_focus();
+            return Ok(());
+        }
+        let Some(form) = &self.form else {
             return Ok(());
         };
-        match v["action"].as_str() {
-            Some("ready") => {
-                form.view
-                    .evaluate_script(&format!("preferences({})", self.ui.options))?;
-                match Profile::load() {
-                    Ok(p) => {
-                        let saved = p.unwrap_or_default();
-                        form.view
-                            .evaluate_script(&format!("display({})", json!(saved)))?;
-                        if self.profile != saved
-                            || self.data["error"] == "Разблокируйте связку ключей"
-                        {
-                            self.reset();
-                            self.profile = saved;
-                            if self.watch {
-                                self.refresh();
-                            }
-                        }
-                    }
-                    Err(_) => self.notice(
-                        "Разблокируйте системную связку ключей и откройте настройки заново.",
-                    ),
-                }
+        let profile = match form.draft(&self.profile, selected) {
+            Ok(p) => p,
+            Err(error) => {
+                self.notice(error);
+                return Ok(());
             }
-            Some("verify") => {
-                if let Some(service) = SERVICES
-                    .into_iter()
-                    .find(|s| v["service"] == *s && !self.profile.base(s).is_empty())
-                {
-                    let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
-                    thread::spawn(move || {
-                        let ok = api::verify(service, &p, &|url| get(&proxy, g, url)).is_ok();
-                        let _ = proxy.send_event(Msg::Verified(g, service, ok));
-                    });
-                } else if let Some(service) = SERVICES.into_iter().find(|s| v["service"] == *s) {
-                    form.view
-                        .evaluate_script(&format!("verification({},false)", json!(service)))?;
-                }
+        };
+        let mut login = VecDeque::new();
+        let mut check = Vec::new();
+        for service in SERVICES {
+            if selected.is_some_and(|s| s != service) || profile.base(service).is_empty() {
+                continue;
             }
-            Some("preferences") => {
-                let mut next = self.ui.clone();
-                next.options = preferences::clean(&v["settings"]);
-                if next.options["rememberTab"] == false {
-                    next.tab = 0;
-                }
-                if next.save().is_err() {
-                    self.notice("Не удалось сохранить настройки.");
-                    return Ok(());
-                }
-                self.ui = next;
-                form.view
-                    .evaluate_script(&format!("preferences({})", self.ui.options))?;
-                self.emit();
+            if profile.api.contains_key(service) {
+                check.push((service, false));
+            } else if selected.is_some()
+                || profile.base(service) != self.profile.base(service)
+                || self.profile.api.contains_key(service)
+            {
+                login.push_back(service);
+            } else {
+                // Retry a skipped or expired login without prompting signed-in users.
+                check.push((service, true));
             }
-            Some("save") => {
-                let Ok(p) = serde_json::from_value::<Profile>(v["profile"].clone())
-                    .map_err(anyhow::Error::from)
-                    .and_then(Profile::checked)
-                else {
-                    self.notice(
-                        "Укажите разные HTTPS-адреса сервисов без параметров и данных входа.",
-                    );
-                    return Ok(());
-                };
-                let selected = v["service"].as_str().unwrap_or("");
-                self.replace(target, p)?;
-                self.queue = SERVICES
-                    .into_iter()
-                    .filter(|s| {
-                        !self.profile.base(s).is_empty() && (selected.is_empty() || selected == *s)
-                    })
-                    .collect();
-                self.form = None;
-                self.next(target)?;
-            }
-            Some("forget") => {
-                self.replace(target, Profile::default())?;
-                self.form
-                    .as_ref()
-                    .unwrap()
-                    .view
-                    .evaluate_script("display({});message('Подключения удалены.')")?;
-            }
-            _ => {}
         }
-        Ok(())
+        self.replace(target, profile)?;
+        let form = self.form.as_ref().unwrap();
+        form.display(&self.profile, selected);
+        self.notice("Подключения сохранены");
+        for (service, sign_in_if_needed) in check {
+            self.verify(service, sign_in_if_needed);
+        }
+        self.queue = login;
+        self.next(target)
+    }
+    #[cfg(target_os = "linux")]
+    fn verify(&self, service: Service, sign_in_if_needed: bool) {
+        let Some(form) = &self.form else { return };
+        if !form.matches(&self.profile, service) || self.profile.base(service).is_empty() {
+            self.notice("Сначала сохраните параметры подключения");
+            return;
+        }
+        form.checking(service);
+        let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
+        thread::spawn(move || {
+            let result =
+                api::verify(service, &p, &|target, url| get(&proxy, g, target, url)).map(|_| ());
+            let _ = proxy.send_event(Msg::Verified(g, service, result, sign_in_if_needed));
+        });
     }
     fn next(&mut self, target: &Target) -> Result<()> {
         self.login = None;
+        #[cfg(target_os = "linux")]
+        if let Some(form) = &self.form {
+            form.signing_in(false);
+        }
         if let Some(service) = self.queue.pop_front() {
             self.seq += 1;
             let id = self.seq;
@@ -279,6 +307,10 @@ impl App {
                 service,
                 checking: false,
             });
+            #[cfg(target_os = "linux")]
+            if let Some(form) = &self.form {
+                form.signing_in(true);
+            }
             after(self.proxy.clone(), 4, Msg::Probe(id));
         } else if self.watch {
             self.refresh();
@@ -294,7 +326,8 @@ impl App {
             let service = login.service;
             let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
             thread::spawn(move || {
-                let ok = api::verify(service, &p, &|url| get(&proxy, g, url)).is_ok();
+                let ok =
+                    api::verify(service, &p, &|target, url| get(&proxy, g, target, url)).is_ok();
                 let _ = proxy.send_event(Msg::Checked(id, ok));
             });
         }
@@ -310,13 +343,14 @@ impl App {
             let (proxy, p, g) = (self.proxy.clone(), self.profile.clone(), self.generation);
             self.busy += 1;
             thread::spawn(move || {
-                let result = api::fetch(s, &p, &|url| get(&proxy, g, url));
+                let result = api::fetch(s, &p, &|target, url| get(&proxy, g, target, url));
                 let _ = proxy.send_event(Msg::Synced(g, s, result));
             });
         }
         self.emit();
     }
     fn closed(&mut self, target: &Target, id: WindowId) -> Result<()> {
+        #[cfg(target_os = "linux")]
         if self.form.as_ref().is_some_and(|p| p.window.id() == id) {
             self.form = None;
         }
@@ -332,10 +366,55 @@ impl App {
     fn handle(&mut self, target: &Target, msg: Msg) -> Result<()> {
         match msg {
             Msg::Setup => self.setup(target)?,
-            Msg::Verified(g, s, ok) if g == self.generation => {
+            #[cfg(target_os = "linux")]
+            Msg::Save(service) => self.save_form(target, service)?,
+            #[cfg(target_os = "linux")]
+            Msg::Defaults => {
                 if let Some(form) = &self.form {
-                    form.view
-                        .evaluate_script(&format!("verification({},{ok})", json!(s)))?;
+                    form.defaults()
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::Apply => {
+                if let Some(form) = &self.form {
+                    let mut next = self.ui.clone();
+                    next.options = sprintctl::preferences::clean(&form.options());
+                    if next.options["rememberTab"] == false {
+                        next.tab = 0
+                    }
+                    if next.save().is_err() {
+                        self.notice("Не удалось сохранить настройки");
+                        return Ok(());
+                    }
+                    self.ui = next;
+                    self.notice("Настройки сохранены");
+                    self.emit();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Msg::Forget if self.form.is_some() && self.login.is_none() => {
+                self.replace(target, Profile::default())?;
+                self.form.as_ref().unwrap().display(&self.profile, None);
+                self.notice("Подключения удалены");
+            }
+            #[cfg(target_os = "linux")]
+            Msg::CloseForm => self.form = None,
+            #[cfg(target_os = "linux")]
+            Msg::Verify(service) => self.verify(service, false),
+            #[cfg(target_os = "linux")]
+            Msg::Verified(g, s, result, sign_in_if_needed) if g == self.generation => {
+                if let Some(form) = &self.form
+                    && form.matches(&self.profile, s)
+                {
+                    if sign_in_if_needed && result == Err(api::LOGIN) {
+                        form.pending_login(s);
+                        self.queue.push_back(s);
+                        if self.login.is_none() {
+                            self.next(target)?;
+                        }
+                    } else {
+                        form.verified(s, result);
+                    }
                 }
             }
             Msg::LaunchFailed(g) if g == self.generation => {
@@ -357,10 +436,10 @@ impl App {
                 {
                     if action == "open" {
                         let (proxy, g) = (self.proxy.clone(), self.generation);
-                        let child = self.feed.open(row);
+                        let open = self.feed.opener(row);
                         thread::spawn(move || {
-                            if !child
-                                .is_ok_and(|mut c| c.wait().is_ok_and(|status| status.success()))
+                            if !open()
+                                .is_ok_and(|mut c| c.status().is_ok_and(|status| status.success()))
                             {
                                 let _ = proxy.send_event(Msg::LaunchFailed(g));
                             }
@@ -395,9 +474,18 @@ impl App {
                 self.publish("", notices);
             }
             Msg::Refresh => self.refresh(),
-            Msg::Form(v) => self.handle_form(target, v)?,
-            Msg::Get(g, url, reply) if g == self.generation => {
-                let service = browser::service_for(&self.profile, &url)?;
+            Msg::Get(g, service, url, reply) if g == self.generation => {
+                if !self.profile.accepts(service, &url) {
+                    let _ = reply.send(Err(OFFLINE));
+                    return Ok(());
+                }
+                if let Some(access) = self.profile.api.get(service).cloned() {
+                    let base = self.profile.base(service).to_owned();
+                    thread::spawn(move || {
+                        let _ = reply.send(access.get(&base, &url));
+                    });
+                    return Ok(());
+                }
                 self.seq += 1;
                 let id = self.seq;
                 let proxy = self.proxy.clone();
@@ -451,6 +539,12 @@ impl App {
                     && l.id == id
                 {
                     if ok {
+                        #[cfg(target_os = "linux")]
+                        if let Some(form) = &self.form
+                            && form.matches(&self.profile, l.service)
+                        {
+                            form.verified(l.service, Ok(()));
+                        }
                         self.next(target)?
                     } else {
                         l.checking = false;
@@ -477,7 +571,13 @@ fn run() -> Result<()> {
         Preferences::migrate_opt_out()?;
     }
     if mode == "agents" {
-        let result = agents::read().value;
+        let ui = Preferences::load();
+        let feed = agents::read().value;
+        let model = model::dashboard(&V::Null, &feed, &ui);
+        let mut result = model["feed"].clone();
+        result["sampled"] = feed["sampled"].clone();
+        result["live"] = model["live"].clone();
+        result["sessionCount"] = model["sessionCount"].clone();
         println!("{result}");
         return Ok(());
     }
@@ -548,6 +648,7 @@ fn run() -> Result<()> {
         busy: 0,
         feed: agents::Feed::default(),
         polling: false,
+        #[cfg(target_os = "linux")]
         form: None,
         login: None,
         queue: VecDeque::new(),
@@ -606,7 +707,7 @@ fn run() -> Result<()> {
             app.data["error"] = json!("Ошибка профиля или WebKit");
             app.emit();
         }
-        if !app.watch && app.login.is_none() && app.form.is_none() {
+        if !app.watch && app.login.is_none() && !app.has_form() {
             *flow = ControlFlow::Exit;
         }
     });
