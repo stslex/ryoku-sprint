@@ -63,7 +63,10 @@ impl Client {
         {
             return Err("Проверьте файл запуска Jenkins MCP");
         }
-        let mut child = Command::new(file)
+        let mut command = Command::new(file);
+        #[cfg(target_os = "macos")]
+        crate::agents::local_environment(&mut command);
+        let mut child = command
             .current_dir(home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -155,12 +158,53 @@ impl Client {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn confirm_controller(&mut self, base: &str) -> Result<(), &'static str> {
+        // getStatus does not identify a Jenkins controller. Request a URL
+        // without disclosing a Bitbucket job name, branch, or build number.
+        let jobs = payload(self.request(
+            "tools/call",
+            json!({
+                "name":"getJobs", "arguments":{"limit":1,"tree":"url"}
+            }),
+        )?)?;
+        if !matches_controller(base, &jobs) {
+            return Err(
+                "Не удалось подтвердить адрес Jenkins по URL задания. Проверьте адрес и права MCP.",
+            );
+        }
+        Ok(())
+    }
+
     pub fn build(&mut self, base: &str, build_url: &str) -> Reply {
         let args = job(base, build_url).ok_or(FAILED)?;
         let data =
             payload(self.request("tools/call", json!({"name":"getBuild","arguments":args}))?)?;
         checked_result(base, build_url, &data)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn matches_controller(base: &str, data: &Value) -> bool {
+    let jobs = data.get("result").unwrap_or(data);
+    let first = jobs.get(0).unwrap_or(jobs);
+    first["url"]
+        .as_str()
+        .and_then(|url| url.strip_prefix(base))
+        .and_then(|rest| rest.strip_prefix("/job/"))
+        .is_some_and(|job| !job.is_empty() && !job.contains("/../"))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn confirms_controller_before_job_lookup() {
+    let base = "https://example.org/ci";
+    let jobs = json!([{"url":"https://example.org/ci/job/Sample/"}]);
+    assert!(matches_controller(base, &jobs));
+    assert!(matches_controller(base, &json!({"result":jobs})));
+    assert!(!matches_controller("https://example.org", &jobs));
+    assert!(!matches_controller("https://other.invalid/ci", &jobs));
+    assert!(!matches_controller(base, &json!([])));
 }
 
 fn checked_result(base: &str, link: &str, data: &Value) -> Reply {
@@ -231,7 +275,7 @@ fn payload(mut reply: Value) -> Reply {
         if !matches!(state, "COMPLETED" | "SUCCESS" | "OK") {
             return Err(FAILED);
         }
-        if value["result"].is_object() {
+        if value["result"].is_object() || value["result"].is_array() {
             return Ok(value["result"].take());
         }
     }

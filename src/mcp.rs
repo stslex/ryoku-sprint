@@ -36,6 +36,12 @@ pub(crate) fn locations() -> Vec<(&'static str, std::path::PathBuf)> {
         .map(Into::into)
         .unwrap_or_else(|| home.join(".codex"));
     let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
+    #[cfg(target_os = "macos")]
+    let opencode = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    #[cfg(not(target_os = "macos"))]
+    let opencode = config.clone();
     vec![
         ("Codex", codex.join("config.toml")),
         ("Claude Code", home.join(".claude.json")),
@@ -44,7 +50,7 @@ pub(crate) fn locations() -> Vec<(&'static str, std::path::PathBuf)> {
             "Antigravity",
             home.join(".gemini/antigravity/mcp_config.json"),
         ),
-        ("OpenCode", config.join("opencode/opencode.json")),
+        ("OpenCode", opencode.join("opencode/opencode.json")),
         ("Claude", config.join("Claude/claude_desktop_config.json")),
     ]
 }

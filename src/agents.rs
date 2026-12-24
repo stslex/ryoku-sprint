@@ -16,7 +16,38 @@ pub(crate) fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     output_timeout(cmd, Duration::from_secs(4))
 }
 
+// Environment-backed API tokens stay with the watch. Collectors, external
+// openers and helpers must not inherit the entire user's environment.
+#[cfg(target_os = "macos")]
+pub(crate) fn local_environment(cmd: &mut Command) -> &mut Command {
+    cmd.env_clear();
+    for key in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "SHELL",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "CODEX_HOME",
+        "HERMES_HOME",
+        "SSH_AUTH_SOCK",
+        "__CF_USER_TEXT_ENCODING",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
 pub(crate) fn output_timeout(cmd: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    local_environment(cmd);
     let mut child = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -297,7 +328,7 @@ fn worker_checkout(cwd: &Path) -> bool {
         || !suffix
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        || !parts.next().is_some_and(|p| p == "project")
+        || parts.next().is_none_or(|p| p != "project")
     {
         return false;
     }
@@ -566,6 +597,15 @@ pub fn read() -> Feed {
     let tool = dirs::state_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap().join(".local/state"))
         .join("agent-routes/current/bin/agent-routes");
+    #[cfg(target_os = "macos")]
+    let tool = [
+        PathBuf::from("/Applications"),
+        dirs::home_dir().unwrap_or_default().join("Applications"),
+    ]
+    .into_iter()
+    .map(|p| p.join("Agent Routes.app/Contents/Resources/engine/agent-routes"))
+    .find(|p| p.is_file())
+    .unwrap_or(tool);
     let tool = if tool.is_file() {
         tool
     } else {
@@ -694,18 +734,63 @@ impl Feed {
                 c
             }
             "antigravity" => hub_command(string(row, "title")),
+            #[cfg(target_os = "macos")]
+            "zai" | "routes" => {
+                let mut c = Command::new("/usr/bin/open");
+                c.args([
+                    "-a",
+                    if client == "routes" {
+                        "Agent Routes"
+                    } else {
+                        "ZCode"
+                    },
+                ]);
+                c
+            }
+            #[cfg(not(target_os = "macos"))]
             "zai" => Command::new("zcode"),
+            #[cfg(not(target_os = "macos"))]
             "routes" => {
                 let mut c = Command::new("ryoku-shell");
                 c.args(["ipc", "call", "orpheus", "agents"]);
                 c
             }
             "hermes" | "hermes-profile" | "claude" | "agy" | "copilot" | "gemini" => {
+                #[cfg(not(target_os = "macos"))]
                 let mut c = Command::new("kitty");
-                if dir.is_absolute() && dir.is_dir() {
-                    c.arg("--directory").arg(dir);
+                // Terminal receives a constant AppleScript. Session metadata is
+                // passed as separate argv items and quoted by AppleScript.
+                #[cfg(target_os = "macos")]
+                let mut c = {
+                    let mut cmd = Command::new("/usr/bin/osascript");
+                    cmd.args([
+                        "-e",
+                        r#"on run argv
+set instruction to "cd " & quoted form of (item 1 of argv) & " && exec"
+repeat with part in rest of argv
+    set instruction to instruction & " " & quoted form of (contents of part)
+end repeat
+tell application "Terminal"
+    activate
+    do script instruction
+end tell
+end run"#,
+                        "--",
+                    ]);
+                    if dir.is_absolute() && dir.is_dir() {
+                        cmd.arg(dir);
+                    } else {
+                        cmd.arg(dirs::home_dir().context("home")?);
+                    }
+                    cmd
+                };
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if dir.is_absolute() && dir.is_dir() {
+                        c.arg("--directory").arg(dir);
+                    }
+                    c.arg("--");
                 }
-                c.arg("--");
                 if client == "hermes-profile" {
                     if !valid_id(profile) {
                         bail!("profile")
@@ -728,6 +813,8 @@ impl Feed {
             }
             _ => bail!("unsupported"),
         };
+        #[cfg(target_os = "macos")]
+        local_environment(&mut command);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -738,6 +825,16 @@ impl Feed {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn collectors_do_not_inherit_connection_tokens() {
+        let response = super::output(
+            std::process::Command::new("/bin/sh")
+                .env("JIRA_TOKEN", "fixture")
+                .args(["-c", "test -n \"$HOME\" && test -z \"$JIRA_TOKEN\""]),
+        );
+        assert!(response.is_ok());
+    }
     #[test]
     fn only_dedicated_sandbox_checkouts_are_nested() {
         for dir in [
@@ -816,11 +913,20 @@ mod tests {
         feed.targets.insert("agy-abc".into(), Default::default());
         let open = feed.opener(&json!({"identity":"agy-abc","id":"abc","client":"agy"}));
         let cmd = open().unwrap();
-        assert_eq!(cmd.get_program(), "kitty");
-        assert_eq!(
-            cmd.get_args().collect::<Vec<_>>(),
-            ["--", "agy", "--conversation", "abc"]
-        );
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(cmd.get_program(), "/usr/bin/osascript");
+            let args = cmd.get_args().collect::<Vec<_>>();
+            assert_eq!(&args[args.len() - 3..], ["agy", "--conversation", "abc"]);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(cmd.get_program(), "kitty");
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                ["--", "agy", "--conversation", "abc"]
+            );
+        }
     }
     #[test]
     fn individual_chats() {

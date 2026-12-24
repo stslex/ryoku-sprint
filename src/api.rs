@@ -282,7 +282,16 @@ fn build(
         V::Null
     } else if let Some(alias) = crate::jenkins::selected(profile) {
         client
-            .get_or_insert_with(|| crate::jenkins::Client::connect(alias))
+            .get_or_insert_with(|| {
+                let client = crate::jenkins::Client::connect(alias)?;
+                #[cfg(target_os = "macos")]
+                let client = {
+                    let mut client = client;
+                    client.confirm_controller(&profile.jenkins)?;
+                    client
+                };
+                Ok(client)
+            })
             .as_mut()
             .ok()
             .and_then(|c| c.build(&profile.jenkins, &url).ok())
@@ -371,7 +380,10 @@ pub fn verify(service: &str, profile: &Profile, get: &Get) -> Reply {
             .is_array(),
         "jenkins" => {
             if let Some(alias) = crate::jenkins::selected(profile) {
-                crate::jenkins::Client::connect(alias)?.check()?;
+                let mut client = crate::jenkins::Client::connect(alias)?;
+                client.check()?;
+                #[cfg(target_os = "macos")]
+                client.confirm_controller(base)?;
                 return Ok(json!({"url":base}));
             }
             let who = get(

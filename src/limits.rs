@@ -51,7 +51,7 @@ fn codex(raw: &V) -> Vec<V> {
             };
             let window = match item["windowDurationMins"].as_u64() {
                 Some(10080) => "7 д".to_string(),
-                Some(m) if m > 0 && m % 60 == 0 => format!("{} ч", m / 60),
+                Some(m) if m > 0 && m.is_multiple_of(60) => format!("{} ч", m / 60),
                 Some(m) if m > 0 => format!("{m} мин"),
                 _ if key == "primary" => "Основной".into(),
                 _ => "Дополнительный".into(),

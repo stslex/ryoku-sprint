@@ -1,35 +1,20 @@
 # Sprint
 
-Нажмите на индикатор Sprint. Вверху панели находятся быстрые фильтры,
-история уведомлений и настройки. Клик по задаче, подзадаче, PR или сессии раскрывает
-подробности. Чтобы открыть чат, задачу или сборку, выберите действие в
-раскрытой строке. Колокольчик показывает готовые результаты и события.
-В окне настроек откройте «Подключения» и нажмите «Подключить».
-Обычные настройки сохраняются сразу. Для подключения требуется подтверждение.
+Click the Sprint indicator to open the panel. The header has quick filters, notification history and settings. Click an issue, subtask, pull request or session to inspect it. Use the action inside the expanded row to open the chat, issue or build. The bell shows results ready for review alongside recent events.
 
-Установите CLI и плагин вместе из flake через install.sh из родительского проекта.
-Панель запускает ~/.local/bin/sprintctl watch и читает JSON из его stdout.
-Сам QML не делает сетевых запросов и не хранит снимки. Параметры панели и
-локальные отметки сохраняются CLI в файле настроек sprintctl/ui.json.
+## Install and connect
 
-Для подключения нажмите «Найти в MCP», выберите из списка запись агента
-и проверьте адрес. Кнопка «Ввести вручную» позволяет указать API-токен и логин.
-После успешной проверки Sprint сохраняет подключение в системной связке ключей.
-Для ссылки на переменную сохраняется имя. CLI выполняет запросы REST GET через
-curl по HTTPS к Jira и Bitbucket Server/Data Center и Jenkins.
-Для варианта «Через Jenkins MCP» Sprint после подтверждения запускает
-выбранный локальный клиент и запрашивает getStatus и getBuild через stdio.
-Учётными данными управляет сам клиент.
+Install the CLI and the plugin together with the parent project's `install.sh`. The plugin runs `~/.local/bin/sprintctl watch` and reads its JSON output. QML keeps the current dashboard in memory. The CLI saves display preferences and local session markers in `sprintctl/ui.json` under the user's configuration directory.
 
-По запросу панели CLI читает локальные индексы сессий через sqlite3,
-метаданные Claude Code, состояния Codex и agent-routes bar --details.
-Он проверяет текущую ветку через git и имена процессов через ps.
-«В архив» над группой готовых сессий переносит всю видимую выборку в локальный архив. Действие можно отменить. Вложенные сессии исключены из счётчиков. В niri окно Antigravity Hub
-получает фокус через niri msg. Нажатие на чат открывает приложение или клиент в kitty с командой
-возобновления. Подробности и ограничения перечислены в README проекта.
-В настройках PR выбирается число одобрений. Уведомления о достижении
-порога и других событиях можно получать через notify-send.
-По желанию Sprint читает доступные лимиты у локального сервера Codex
-и у Antigravity CLI командой agy usage --json. Клиенты сами выполняют
-запросы к провайдеру. Agent Routes используется для учёта подагентов.
-Опрос агентов можно отключить. Привилегированные команды не используются.
+Open **Settings → Connections** and choose a service. Search the local MCP configuration, select an entry and verify its destination. You can also enter a username and API token manually. Display settings take effect immediately. Sprint asks for confirmation before checking a connection and saves it to the system keyring only after verification. For an environment variable reference, it stores the variable name.
+
+## Access and capabilities
+
+- The CLI uses curl to make HTTPS GET requests to the configured Jira, Bitbucket Server or Data Center, and Jenkins services. For Jenkins MCP, confirming the selection allows the CLI to start the chosen local client and call `getStatus` and `getBuild` over standard input and output. The client handles authentication.
+- When agent tracking is enabled, the CLI reads local session indexes with SQLite, Claude Code metadata, Codex state and `agent-routes bar --details`. It checks Git branches with `git` and process names with `ps`. Agent Routes identifies delegated work. Counters exclude nested sessions.
+- The archive button acts on all visible results ready for review. You can undo the operation. Read and archive markers belong to Sprint.
+- On niri, Sprint can focus Antigravity Hub with `niri msg`. Opening a chat launches its client or runs the client's resume command in kitty.
+- Set an approval threshold in the pull request settings. You can opt into desktop notifications via `notify-send` for reaching the threshold and other events.
+- Optional quota checks use the local Codex server and `agy usage --json`. A client may contact its provider. You can disable agent polling entirely.
+
+Sprint runs without privileged commands. See the project README for per-client capabilities and limits.

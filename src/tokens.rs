@@ -87,6 +87,8 @@ impl Access {
         // Never put a secret or a host in argv. Ignore .curlrc, do not follow
         // redirects, keep system TLS verification and cap both time and size.
         let mut command = Command::new("curl");
+        #[cfg(target_os = "macos")]
+        crate::agents::local_environment(&mut command);
         command
             .args([
                 "-q",

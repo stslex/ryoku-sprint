@@ -1,0 +1,111 @@
+name: Sprint macOS
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: 0.8.${{ github.run_number }}
+  SPRINT_UPDATE_KEY: ${{ vars.SPRINT_UPDATE_KEY }}
+
+jobs:
+  linux:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/flake.yml
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and verify both targets
+        run: |
+          rustup toolchain install stable --profile minimal
+          export RUSTUP_TOOLCHAIN=stable
+          cargo test --locked
+          swift build --package-path macOS
+          swift test --package-path macOS
+          python3 -B macOS/Scripts/test_privacy.py
+          macOS/Scripts/build.sh "$VERSION"
+          archive="macOS/dist/Sprint-$VERSION-arm64.zip"
+          python3 -B macOS/Scripts/privacy.py "$archive" "$VERSION"
+          python3 -B macOS/Scripts/engine_test.py "$archive"
+          python3 -B macOS/Scripts/stage_test.py "$archive"
+          python3 -B macOS/Scripts/swap_test.py "$archive"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-arm64
+          path: macOS/dist/Sprint-${{ env.VERSION }}-arm64.zip
+          retention-days: 3
+          if-no-files-found: error
+  sign:
+    needs: [mac, linux]
+    if: github.repository == 'stslex/ryoku-sprint' && github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.SPRINT_PUBLIC_RELEASES == 'true'
+    runs-on: macos-26
+    timeout-minutes: 10
+    environment: sprint-sign
+    outputs:
+      approved: ${{ steps.seal.outputs.approved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: macOS/Scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: mac-arm64
+          path: payload
+      - name: Audit final application and fixed notes
+        id: audit
+        env:
+          SPRINT_PRIVATE_TERMS: ${{ secrets.SPRINT_PRIVATE_TERMS }}
+        run: |
+          sha=$(python3 -B macOS/Scripts/privacy.py "payload/Sprint-$VERSION-arm64.zip" "$VERSION" --release)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Sign immutable manifest
+        env:
+          SPRINT_SIGNING_KEY: ${{ secrets.SPRINT_SIGNING_KEY }}
+        run: swift macOS/Scripts/sign.swift "$VERSION" "payload/Sprint-$VERSION-arm64.zip"
+      - name: Bind all approved file hashes to this job
+        id: seal
+        env:
+          SPRINT_PRIVATE_TERMS: ${{ secrets.SPRINT_PRIVATE_TERMS }}
+          SPRINT_ZIP_SHA: ${{ steps.audit.outputs.sha }}
+        run: |
+          approved=$(python3 -B macOS/Scripts/publish.py payload "$VERSION" --approve)
+          echo "approved=$approved" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-arm64
+          path: payload/
+          retention-days: 3
+          if-no-files-found: error
+  publish:
+    needs: sign
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: sprint-release
+    concurrency:
+      group: sprint-public-releases
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: macOS/Scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signed-arm64
+          path: payload
+      - name: Publish the tested commit to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPRINT_APPROVED: ${{ needs.sign.outputs.approved }}
+        run: python3 -B macOS/Scripts/publish.py payload "$VERSION"

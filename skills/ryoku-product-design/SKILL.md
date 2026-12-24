@@ -1,52 +1,52 @@
 ---
 name: ryoku-product-design
-description: Проектирование и проверка интерфейсов Ryoku, виджетов статус-бара, всплывающих панелей и окон настроек. Используй при создании, редизайне и UX-ревью этих поверхностей, включая навигацию, фильтры, уведомления и поведение на нескольких экранах.
+description: Design and review Ryoku interfaces, status bar widgets, popovers and settings windows. Use this skill for new designs, redesigns and UX reviews covering navigation, filters, notifications and multiple displays.
 ---
 
-# Интерфейсы Ryoku
+# Ryoku interface design
 
-Сформулируй главную задачу пользователя одной фразой. Для панели разработки это может быть «Увидеть, что ждёт моего ответа, и открыть нужный чат». Проверь, что ответ виден при первом открытии, а основное действие доступно в один клик.
+State the user's main task in one sentence. For a development panel, a useful task is “Find what needs my reply and open the right chat.” Check that the first screen answers the question and that the primary action takes one click.
 
-## Перед изменениями
+## Before editing
 
-1. Определи, кто управляет размерами, фокусом и привязкой к экрану. Сверь контракт контейнера, соседний виджет и палитру проекта. В Ryoku проверь активную оболочку и композитор. При `Live: false` укажи, что доступна только конфигурация.
-2. Сними исходный экран с вымышленными данными. Пройди основной сценарий и зафиксируй число действий, потерю фокуса и скачки размеров. В режиме ревью ограничься находками и предложениями.
-3. Сохрани выбранный стек и соглашения проекта, если они решают задачу. Ниже приведены ориентиры для недостающих компонентов. Подстрой размеры под шрифт, плотность и ограничения контейнера.
+1. Identify who owns sizing, focus and screen placement. Check the host contract, an adjacent widget and the project palette. In Ryoku, check which shell and compositor are active. If `Live: false`, report that only the configuration is available.
+2. Capture the initial screen with fictional data. Walk through the main task and record the action count, focus loss and unexpected resizing. During a review, limit the output to findings and suggestions.
+3. Keep the existing stack and conventions where they meet the user's needs. Use the values below as starting points for missing components and adapt them to the typeface, density and host constraints.
 
-## Визуальный ритм
+## Layout and typography
 
-| Элемент | Начальные значения в логических пикселях |
-|---|---|
-| Отступы | Шаг 4, базовый интервал 8. Между значком и текстом 8, по краям панели 16, между группами 16–24 |
-| Текст | Гарнитура Ryoku или Inter с кириллицей. Название панели 18–20, строка 14, пояснение 12–13. Моноширинный шрифт для коротких идентификаторов |
-| Управление | Строка 48–56, компактная 40–44. Значок 16–20 внутри области нажатия от 32 × 32 |
-| Движение | Переход 120–200 мс. При уменьшении движения в системе или приложении отключи смещение и лишние анимации |
+| Element | Starting values in logical pixels |
+| --- | --- |
+| Spacing | Use a 4-unit scale with an 8-unit base gap. Allow 8 between icon and text, 16 at panel edges and 16–24 between groups. |
+| Text | Use Ryoku or Inter with Cyrillic support. Set the title at 18–20, rows at 14 and supporting text at 12–13. Use monospace for short IDs. |
+| Controls | Use 48–56 for standard rows, 40–44 for compact rows and 16–20 for icons in targets of at least 32 × 32. |
+| Motion | Aim for 120–200 ms. Respect the system and app preferences for reduced motion by removing translation and decorative animation. |
 
-Привяжи фон, основной и вторичный текст, акцент и фокус к ролям темы. Оставь заголовку строки главное место. Сначала покажи причину действия, затем контекст. Например, «Сборка упала · 3 замечания» важнее названия ветки. Ошибку, ожидание и успех различай по значку и подписи даже в монохромной теме.
+Use theme roles for the background, primary and secondary text, accents and focus. Give the row title the most space. Show the reason to act before the context. “Build failed · 3 comments” takes priority over a branch name. Use icons and labels to distinguish errors, pending actions and success in monochrome.
 
-Сверь интервалы с [Fluent 2](https://fluent2.microsoft.design/layout), шкалу размеров с [Carbon](https://carbondesignsystem.com/elements/spacing/overview/), плотность с [Atlassian](https://atlassian.design/foundations/spacing/).
+Check [Fluent 2 layout](https://fluent2.microsoft.design/layout), the [Carbon spacing scale](https://carbondesignsystem.com/elements/spacing/overview/) and [Atlassian spacing](https://atlassian.design/foundations/spacing/).
 
-## Поведение
+## Interaction
 
-- **Статус-бар.** Явно назови, что считает индикатор. Зарезервируй место для разрядов. Уведомление сохраняет расположение соседних виджетов и ведёт к конкретному объекту. Для скрытого фильтром объекта предложи показать его. Если он уже недоступен, объясни причину.
-- **Панель.** Закрепи шапку и вкладки. Оставь одну область вертикальной прокрутки. Храни раскрытие, позицию и выбор каждой вкладки по устойчивым идентификаторам. При обновлении данных сохрани строку под фокусом. В QML учитывай ширину и масштаб хоста однократно, проверь внешнюю прокрутку контейнера.
-- **Строка.** Клик и Enter выполняют одно основное действие. Отдельная кнопка раскрывает детали. В списке можно назначить Space для просмотра, сохранив штатное поведение кнопок, полей и переключателей. Esc закрывает ближайший открытый слой. Задай доступные имена, видимый фокус, последовательный обход и возврат фокуса после закрытия.
-- **Фильтры.** Частые фильтры размести над списком, покажи активность и доступный сброс. Раздели состояния «пусто», «всё скрыто», «загрузка», «устаревшие данные» и «ошибка». Для очереди сессий различай работу, ожидание ответа, готовность результата и прочитанность. Считай вложенные процессы отдельно от основных сессий.
-- **Настройки.** Применяй переключатели и выбор сразу. Число сохраняй по завершении ввода, включая закрытие окна. При сбое верни подтверждённое значение и поясни ошибку рядом. Сброс ограничь текущим разделом и предложи отмену. Для подключения сервиса сохрани явную проверку и подтверждение.
-- **Данные.** У настроек должен быть один владелец. В React отправляй изменения отдельных параметров, показывай предпросмотр из той же модели, что питает виджет. Сохраняй независимые изменения других окон. Для демонстраций и тестов используй вымышленные хосты, названия и события. Исключи секреты и рабочие данные из снимков, журналов и репозитория.
+- **Status bar** — State what each indicator counts and reserve room for digits. Keep adjacent widgets in place during notifications. Link a notification to the specific item. Offer to reveal a filtered item or explain why it is unavailable.
+- **Panel** — Pin the header and tabs. Use a single vertical scroll area. Track each tab's selection, expansion and position with stable IDs. Retain the focused row during refresh. In QML, account for host width and scale once and check for outer scrolling.
+- **Rows** — Give click and Enter the same primary action. Provide a separate control for details. Space may preview a list item while retaining default behavior in buttons, fields and switches. Escape closes the nearest open layer. Provide accessible names, visible focus, a predictable traversal order and focus restoration.
+- **Filters** — Put frequent filters above the list, show which ones apply and provide a reset. Distinguish an empty list, hidden results, loading, stale data and errors. Distinguish running, waiting, ready and read sessions. Count nested processes separately.
+- **Settings** — Apply toggles and selections immediately. Save numbers when editing ends, including window close. If saving fails, restore the last confirmed value and explain the error nearby. Limit resets to the current section and offer undo. Require confirmation and verification for service connections.
+- **Data** — Give settings a single owner. In React, send individual changes and render previews from the same model as the widget. Preserve independent edits from other windows. Use fictional hosts, titles and events in demos and tests. Keep secrets and work data out of screenshots, logs and Git.
 
-Для расположения фильтров см. [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/settings), для автосохранения — [Fluent Switch](https://fluent2.microsoft.design/components/web/react/core/switch/usage). При изменении ширины окна выбирай между списком и двухпанельным представлением по [Material 3](https://m3.material.io/foundations/layout/canonical-layouts). Для сложных форм пригодится [сетка Ant Design](https://ant.design/components/grid/).
+See [Apple HIG](https://developer.apple.com/design/human-interface-guidelines/settings) for organizing settings and [Fluent Switch](https://fluent2.microsoft.design/components/web/react/core/switch/usage) for immediate changes. Use [Material 3 layouts](https://m3.material.io/foundations/layout/canonical-layouts) to choose between list and split views at different widths and the [Ant Design grid](https://ant.design/components/grid/) for complex forms.
 
-## Проверки перед сдачей
+## Verification
 
-Выбери применимые сценарии. Сравни снимки до и после на одинаковых данных и проверь поведение вводом с клавиатуры и мышью.
+Choose the relevant cases. Compare before and after captures with identical data and exercise both keyboard and mouse controls.
 
-| Сценарий | Критерий |
-|---|---|
-| Два монитора, края панели, масштаб 100%, 125%, 150% | Панель на экране запуска, все действия доступны, прокрутка одна |
-| Пустой список, 1 и 20 строк, длинные русские названия, обе темы | Видны причина действия и счётчик. Важные данные доступны без наведения |
-| Смена вкладки и фоновое обновление | Сохранились фокус, позиция и раскрытие. Ничего не открылось самопроизвольно |
-| Переключение, Esc, повторное открытие, сброс одной страницы | Изменение сохранилось. Сброс не затронул соседние разделы |
-| Массовое действие и отмена после нового события | Видно точное количество затронутых элементов. Более поздние изменения сохранены |
+| Case | Expected result |
+| --- | --- |
+| Two displays, panel edges, 100%, 125% and 150% scaling | The panel appears on the initiating display with one scroll area and all actions reachable. |
+| Empty list, 1 and 20 rows, long Russian titles, both themes | The count and reason for action remain visible. Important data is available without hovering. |
+| Tab switch and background refresh | Focus, position and expansion survive and nothing opens unexpectedly. |
+| Toggle, Escape, reopen, reset one page | Edits persist. Reset leaves other sections intact. |
+| Bulk action and undo after a new event | The affected count is exact and later changes survive. |
 
-В итоге раздели проверенное на устройстве, смоделированное и оставшееся непроверенным. Укажи конкретный риск, если хост, физический монитор или средство доступности были недоступны.
+Distinguish device tests, simulated checks and unverified behavior. Name the specific risk if the host, a physical display or an accessibility tool was unavailable.

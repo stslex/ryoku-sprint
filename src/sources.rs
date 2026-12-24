@@ -8,6 +8,46 @@ use std::{
 };
 
 fn query(path: &Path, sql: &str) -> Option<Vec<V>> {
+    let rows = read_index(path.as_os_str(), sql);
+    #[cfg(target_os = "macos")]
+    if rows.is_none() {
+        return closed_index(path, sql);
+    }
+    rows
+}
+
+// A checkpointed WAL database may have no sidecars. The system CLI then
+// refuses -readonly because it cannot create shared memory. Never bypass
+// SQLite's locks on an active index, or consume a snapshot that changed.
+#[cfg(target_os = "macos")]
+fn closed_index(path: &Path, sql: &str) -> Option<Vec<V>> {
+    use std::os::unix::fs::MetadataExt;
+    let path = path.canonicalize().ok()?;
+    let revision = || {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            if Path::new(&sidecar).try_exists().ok()? {
+                return None;
+            }
+        }
+        let info = path.metadata().ok()?;
+        Some((
+            info.dev(),
+            info.ino(),
+            info.len(),
+            info.mtime(),
+            info.mtime_nsec(),
+        ))
+    };
+    let before = revision()?;
+    let mut uri = url::Url::from_file_path(&path).ok()?;
+    uri.set_query(Some("mode=ro&immutable=1"));
+    let result = read_index(uri.as_str().as_ref(), sql)?;
+    (before == revision()?).then_some(result)
+}
+
+fn read_index(path: &std::ffi::OsStr, sql: &str) -> Option<Vec<V>> {
     let raw = output(
         Command::new("sqlite3")
             .args(["-batch", "-readonly", "-init", "/dev/null", "-json"])
@@ -227,12 +267,30 @@ fn entries(path: &Path) -> impl Iterator<Item = PathBuf> {
         .filter(|e| e.file_type().is_ok_and(|ty| !ty.is_symlink()))
         .map(|e| e.path())
 }
+fn process_gone(pid: u64) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if pid == 0 || pid > i32::MAX as u64 {
+            return false;
+        }
+        // A missing process can turn a stale "active" session into a finished one.
+        // A permission error alone cannot.
+        crate::agents::local_environment(&mut Command::new("/bin/ps"))
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .is_ok_and(|o| o.status.code() == Some(1) && o.stderr.is_empty() && o.stdout.is_empty())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        cfg!(target_os = "linux") && !Path::new("/proc").join(pid.to_string()).exists()
+    }
+}
 fn claude(home: &Path, items: &mut Vec<V>) {
     let dir = env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"));
     for file in entries(&dir.join("sessions")) {
-        if !file.extension().is_some_and(|s| s == "json")
+        if file.extension().is_none_or(|s| s != "json")
             || !file.metadata().is_ok_and(|m| m.len() < 65536)
         {
             continue;
@@ -246,10 +304,7 @@ fn claude(home: &Path, items: &mut Vec<V>) {
         let updated = v["updatedAt"].as_i64().unwrap_or_default();
         let mut raw = v["status"].as_str().unwrap_or("unknown");
         if matches!(raw, "active" | "running" | "working" | "busy" | "waiting")
-            && cfg!(target_os = "linux")
-            && v["pid"]
-                .as_u64()
-                .is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists())
+            && v["pid"].as_u64().is_some_and(process_gone)
         {
             raw = "done";
         }
@@ -266,11 +321,13 @@ fn clients(items: &mut Vec<V>) {
         return;
     };
     for line in String::from_utf8_lossy(&bytes).lines() {
-        let mut parts = line.split_whitespace();
-        let Some(pid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+        let Some((number, comm)) = line.trim().split_once(char::is_whitespace) else {
             continue;
         };
-        let name = Path::new(parts.next().unwrap_or(""))
+        let Ok(pid) = number.parse::<u32>() else {
+            continue;
+        };
+        let name = Path::new(comm.trim())
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
@@ -294,6 +351,24 @@ fn clients(items: &mut Vec<V>) {
         {
             continue;
         }
+        #[cfg(target_os = "macos")]
+        let cwd = output(Command::new("/usr/sbin/lsof").args([
+            "-nP",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            "-d",
+            "cwd",
+            "-Fn",
+        ]))
+        .ok()
+        .and_then(|v| String::from_utf8(v).ok())
+        .and_then(|v| {
+            v.lines()
+                .find(|line| line.starts_with("n/"))
+                .map(|s| s[1..].to_string())
+        });
+        #[cfg(not(target_os = "macos"))]
         let cwd = fs::read_link(format!("/proc/{pid}/cwd"))
             .ok()
             .and_then(|p| p.into_os_string().into_string().ok());
@@ -370,6 +445,33 @@ pub fn metadata(offline: &mut Vec<&'static str>) -> Vec<V> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn closed_wal_fallback_refuses_live_sidecars() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("sprint closed-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let fixture = Fixture(dir);
+        let original = fixture.0.join("original.db");
+        let path = fixture.0.join("checkpoint.db");
+        assert!(std::process::Command::new("sqlite3").args(["-init","/dev/null"]).arg(&original)
+            .arg("PRAGMA journal_mode=WAL; CREATE TABLE items (id INT); INSERT INTO items VALUES(1); PRAGMA wal_checkpoint(TRUNCATE);")
+            .output().unwrap().status.success());
+        fs::copy(original, &path).unwrap();
+        let sql = "SELECT id FROM items";
+        assert_eq!(super::closed_index(&path, sql).unwrap()[0]["id"], 1);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = format!("{}{suffix}", path.display());
+            std::fs::File::create_new(&sidecar).unwrap();
+            assert!(super::closed_index(&path, sql).is_none());
+            std::fs::remove_file(sidecar).unwrap();
+        }
+    }
     #[test]
     fn copilot_ignores_background_records_before_applying_limit() {
         let path = std::env::temp_dir().join(format!("sprint-copilot-{}.db", std::process::id()));

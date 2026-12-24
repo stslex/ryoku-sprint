@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod connections;
+#[cfg(target_os = "macos")]
+mod native;
 #[cfg(target_os = "linux")]
 mod settings;
 #[cfg(target_os = "linux")]
@@ -23,6 +25,7 @@ use std::{
     thread,
     time::Duration,
 };
+#[cfg(not(target_os = "macos"))]
 use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
@@ -30,9 +33,26 @@ use tao::{
 };
 
 type Service = &'static str;
+#[cfg(not(target_os = "macos"))]
 type Target = EventLoopWindowTarget<Msg>;
+#[cfg(not(target_os = "macos"))]
 type Proxy = EventLoopProxy<Msg>;
+#[cfg(target_os = "macos")]
+type Target = ();
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct Proxy(Sender<Msg>);
+#[cfg(target_os = "macos")]
+impl Proxy {
+    fn send_event(&self, msg: Msg) -> Result<(), ()> {
+        self.0.send(msg).map_err(|_| ())
+    }
+}
 enum Msg {
+    #[cfg(target_os = "macos")]
+    Connection(V),
+    #[cfg(target_os = "macos")]
+    Checked(u64, u64, Result<Option<Box<Profile>>, &'static str>),
     Setup,
     Refresh,
     Quit,
@@ -91,6 +111,8 @@ struct App {
     undo: Option<Undo>,
     proxy: Proxy,
     dir: PathBuf,
+    #[cfg(target_os = "macos")]
+    native: native::Session,
     watch: bool,
     profile: Profile,
     data: V,
@@ -137,10 +159,16 @@ impl App {
         model::remember_ci(&self.previous, &mut next);
         self.previous = next;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    fn setup(&mut self, _: &Target) -> Result<()> {
+        println!("{}", json!({"setup":true}));
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn setup(&mut self, _: &Target) -> Result<()> {
         anyhow::bail!("Native settings require Ryoku on Linux")
     }
+    #[cfg(not(target_os = "macos"))]
     fn has_form(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -192,7 +220,6 @@ impl App {
         self.feed.value = json!({"rows":[],"offline":[]});
         self.data = json!({"jira":{},"bitbucket":{},"jenkins":{}});
     }
-    #[cfg(target_os = "linux")]
     fn replace(&mut self, next: Profile) -> Result<()> {
         if next == Profile::default() {
             Profile::forget()?;
@@ -236,6 +263,7 @@ impl App {
         }
         self.emit();
     }
+    #[cfg(not(target_os = "macos"))]
     fn closed(&mut self, id: WindowId) -> Result<()> {
         #[cfg(target_os = "linux")]
         if self.form.as_ref().is_some_and(|p| p.window.id() == id) {
@@ -274,6 +302,12 @@ impl App {
         }
     }
     fn patch(&mut self, values: V) {
+        #[cfg(target_os = "macos")]
+        let values = {
+            let mut changes = values;
+            native::expand_patch(&self.ui.options, &mut changes);
+            changes
+        };
         let Some(patch) = values.as_object() else {
             return;
         };
@@ -346,6 +380,10 @@ impl App {
     fn handle(&mut self, target: &Target, msg: Msg) -> Result<()> {
         match msg {
             Msg::Setup => self.setup(target)?,
+            #[cfg(target_os = "macos")]
+            Msg::Connection(v) => self.connection(v),
+            #[cfg(target_os = "macos")]
+            Msg::Checked(id, g, result) => self.checked(id, g, result),
             #[cfg(target_os = "linux")]
             Msg::Ui(id, v) => self.ui_event(id, v)?,
             Msg::Patch(values) => self.patch(values),
@@ -566,6 +604,15 @@ fn run() -> Result<()> {
         .recursive(true)
         .create(&dir)?;
     let lock = fs::File::create(dir.join("owner.lock"))?;
+    // Darwin limits Unix domain paths to 104 bytes. Bind relative to the
+    // private directory before starting any threads, then restore the cwd.
+    #[cfg(target_os = "macos")]
+    let original = env::current_dir()?;
+    #[cfg(target_os = "macos")]
+    env::set_current_dir(&dir)?;
+    #[cfg(target_os = "macos")]
+    let socket_path = PathBuf::from("setup.sock");
+    #[cfg(not(target_os = "macos"))]
     let socket_path = dir.join("setup.sock");
     if lock.try_lock().is_err() {
         ensure!(!watch, "already running");
@@ -573,13 +620,33 @@ fn run() -> Result<()> {
         UnixDatagram::unbound()?.send_to(b"setup", &socket_path)?;
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if !watch {
+        drop(lock);
+        let status = std::process::Command::new("/usr/bin/open")
+            .args(["-b", "io.github.stslex.RyokuSprint", "--args", "--settings"])
+            .status()?;
+        ensure!(status.success(), "settings unavailable");
+        return Ok(());
+    }
     if socket_path.exists() {
         fs::remove_file(&socket_path)?;
     }
+    #[cfg(not(target_os = "macos"))]
     let events = EventLoopBuilder::<Msg>::with_user_event().build();
+    #[cfg(not(target_os = "macos"))]
     let proxy = events.create_proxy();
+    // The Swift parent owns AppKit. A second Cocoa event loop here would
+    // activate a separate application and route keyboard focus to the worker.
+    #[cfg(target_os = "macos")]
+    let (events, proxy, receiver) = {
+        let (sender, receiver) = mpsc::channel();
+        ((), Proxy(sender), receiver)
+    };
     let notify = proxy.clone();
     let socket = UnixDatagram::bind(&socket_path)?;
+    #[cfg(target_os = "macos")]
+    env::set_current_dir(original)?;
     thread::spawn(move || {
         let mut buf = [0; 6];
         while let Ok(n) = socket.recv(&mut buf) {
@@ -595,6 +662,8 @@ fn run() -> Result<()> {
         undo: None,
         proxy: proxy.clone(),
         dir,
+        #[cfg(target_os = "macos")]
+        native: native::Session::default(),
         watch,
         profile: saved.as_ref().ok().cloned().flatten().unwrap_or_default(),
         data: V::Null,
@@ -619,6 +688,13 @@ fn run() -> Result<()> {
                     "refresh" => Msg::Refresh,
                     "agents" => Msg::Agents(true),
                     "hide-agents" => Msg::Agents(false),
+                    #[cfg(target_os = "macos")]
+                    s if s.starts_with("connections ") && s.len() <= 16384 => {
+                        let Ok(values) = serde_json::from_str(&s[12..]) else {
+                            continue;
+                        };
+                        Msg::Connection(values)
+                    }
                     "undo archive" => Msg::Control("undo".into(), "archive".into()),
                     s if s.starts_with("patch ") && s.len() <= 8192 => {
                         let Ok(values) = serde_json::from_str(&s[6..]) else {
@@ -645,6 +721,21 @@ fn run() -> Result<()> {
     } else {
         app.setup(&events)?;
     }
+    #[cfg(target_os = "macos")]
+    {
+        for msg in receiver {
+            if matches!(msg, Msg::Quit) {
+                break;
+            }
+            if app.handle(&events, msg).is_err() {
+                app.data["uiError"] = json!("Не удалось сохранить изменения");
+                app.emit();
+                app.data.as_object_mut().unwrap().remove("uiError");
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
     events.run(move |event, target, flow| {
         let _keep_lock = &lock;
         *flow = ControlFlow::Wait;

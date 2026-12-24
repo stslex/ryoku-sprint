@@ -27,3 +27,7 @@ ui.json
 /node_modules/
 /ui/node_modules/
 /result-*
+/macOS/.build/
+/macOS/.swiftpm/
+/macOS/dist/
+*.xcuserstate
