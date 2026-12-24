@@ -23,6 +23,14 @@ class PrivacyTests(unittest.TestCase):
                         privacy.scan("binary",example.encode(encoding),[b"test person","тестовое имя".encode()])
                     self.assertNotIn(example,str(exc.exception))
 
+    def test_local_directory_literals_cannot_hide_hostnames(self):
+        for prefix, suffix in ((b"codex-cli", b"state"), (b"parentTitle", b"state"),
+                               (b"jenkins", b"bin-mcp"), (b"client", b"share")):
+            path = b".local/" + suffix
+            privacy.scan("MacOS/sprintctl", prefix + b"./" + path, [])
+            with self.assertRaisesRegex(privacy.Blocked, "host"):
+                privacy.scan("MacOS/sprintctl", prefix + path, [])
+
     def test_allowed_url_is_exact(self):
         prefix = b"https://github.com/stslex/ryoku-sprint/releases/download/"
         privacy.scan("MacOS/Sprint", prefix+b"\0", [])

@@ -26,7 +26,7 @@ pub(crate) fn launcher(home: &Path, alias: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    Some(home.join(".local/bin").join(format!("{alias}-mcp")))
+    Some(home.join("./.local/bin").join(format!("{alias}-mcp")))
 }
 
 pub(crate) fn selected(profile: &Profile) -> Option<&str> {

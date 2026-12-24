@@ -594,8 +594,10 @@ pub fn read() -> Feed {
             }
         }
     }
+    // An explicit relative path keeps adjacent Rust literals from forming
+    // a hostname ending in ".local" in the packaged binary.
     let tool = dirs::state_dir()
-        .unwrap_or_else(|| dirs::home_dir().unwrap().join(".local/state"))
+        .unwrap_or_else(|| dirs::home_dir().unwrap().join("./.local/state"))
         .join("agent-routes/current/bin/agent-routes");
     #[cfg(target_os = "macos")]
     let tool = [

@@ -71,7 +71,7 @@ def scan(label, raw, terms):
         for literal in (
             b"http://www.apple.com/DTDs/PropertyList-1.0.dtd",
             b"objects.githubusercontent.com", b"release-assets.githubusercontent.com",
-            b"index.crates.io-", b"jenkins.local/bin-mcp", b"parentTitle.local/state",
+            b"index.crates.io-",
             b"ws://localhost/rpc", b"file:///called `Result::unwrap()`", b"Sprint.app",
             b"Agent Routes.app/Contents/Resources/engine/agent-routes",
             # Rust concatenates independent static strings in __const.

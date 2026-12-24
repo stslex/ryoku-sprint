@@ -210,7 +210,7 @@ fn basic_codex(path: &Path) -> Option<Vec<V>> {
 fn indexes(home: &Path) -> Vec<(PathBuf, &'static str, &'static str, &'static str)> {
     let data = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/share"));
+        .unwrap_or_else(|| home.join("./.local/share"));
     let hermes = env::var_os("HERMES_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".hermes"));
