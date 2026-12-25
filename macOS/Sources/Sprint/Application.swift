@@ -8,19 +8,32 @@ enum SprintMain {
     static func main() {
         let app = NSApplication.shared
         let controller = Application()
-        app.setActivationPolicy(.accessory)
+        #if DEBUG && SPRINT_MOCKS
+            app.setActivationPolicy(.regular)
+        #else
+            app.setActivationPolicy(.accessory)
+        #endif
         app.delegate = controller
         withExtendedLifetime(controller) { app.run() }
     }
 }
 
 @MainActor
-final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSPopoverDelegate {
-    private let store = Store()
+final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    #if DEBUG && SPRINT_MOCKS
+        private let store = Store()
+    #else
+        private let store = Store(defaults: .standard)
+    #endif
+    private lazy var island = IslandPanel(store: store)
+    private var menuLanguage: AppLanguage?
     private let updates = Updates()
     private let route = SettingsRoute()
-    private let panel = NSPopover()
+    private lazy var panel = SprintPanel(store: store, updates: updates)
     private var preferences: NSWindow?
+    #if DEBUG && SPRINT_MOCKS
+        private var preview: NSWindow?
+    #endif
     private var indicator: NSStatusItem!
     private var observations = Set<AnyCancellable>()
     private var nextUpdate = Date.distantPast
@@ -41,26 +54,42 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         button.target = self
         button.action = #selector(toggle)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        panel.behavior = .transient
-        panel.delegate = self
-        let host = NSHostingController(rootView: Panel(store: store, updates: updates))
-        host.sizingOptions = []
-        panel.contentViewController = host
         installMenu()
-        UNUserNotificationCenter.current().delegate = self
-        store.close = { [weak self] in self?.panel.performClose(nil) }
+        island.onOpen = { [weak self] source in self?.displayPanel(from: source) }
+        panel.onDismiss = { [weak self] in self?.restoreIndicator() }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(displayChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(localeChanged),
+            name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+        store.close = { [weak self] in self?.panel.dismiss() }
         store.settings = { [weak self] in self?.showSettings(SectionID(rawValue: $0) ?? .overview) }
-        store.notify = { [weak self] in self?.deliver($0) }
-        store.resetNotifications = { [weak self] in
-            self?.notifications.removeAll()
-            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-        }
+        #if DEBUG && SPRINT_MOCKS
+            preview = MockPanel.makeWindow(store: store, updates: updates)
+            store.engine.animateAgents = { [weak self] in
+                guard let self else { return false }
+                return (self.panel.isShown || self.preview?.isVisible == true)
+                    && self.store.index == 2 && self.store.layer == nil && self.store.view.expanded != nil
+            }
+            preview?.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        #else
+            UNUserNotificationCenter.current().delegate = self
+            store.notify = { [weak self] in self?.deliver($0) }
+            store.resetNotifications = { [weak self] in
+                self?.notifications.removeAll()
+                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+            }
+        #endif
         store.redraw = { [weak self] in self?.render() }
         store.ready = { [weak self] in self?.updates.markReady() }
         updates.prepareToQuit = { [weak self] in
-            guard let self, !self.store.connections.busy, !self.store.connections.editing else { return false }
-            self.panel.performClose(nil)
+            guard let self, !self.store.connections.busy, !self.store.connections.editing else {
+                return false
+            }
+            self.panel.dismiss()
             return await self.store.shutdown()
         }
         updates.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
@@ -74,6 +103,10 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }.store(in: &observations)
         store.start()
         if CommandLine.arguments.contains("--settings") { showSettings(.connections) }
+        #if DEBUG && SPRINT_MOCKS
+            if CommandLine.arguments.contains("--overview") { showSettings(.overview) }
+            if CommandLine.arguments.contains("--agents") { showSettings(.agents) }
+        #endif
         render()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -89,21 +122,29 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let preferences, preferences.isVisible {
-            preferences.makeKeyAndOrderFront(nil)
-        } else if !panel.isShown {
-            displayPanel()
-        }
-        return true
+        #if DEBUG && SPRINT_MOCKS
+            preview?.makeKeyAndOrderFront(nil)
+            return true
+        #else
+            if let preferences, preferences.isVisible {
+                preferences.makeKeyAndOrderFront(nil)
+            } else if !panel.isShown {
+                displayPanel()
+            }
+            return true
+        #endif
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if stopping { return .terminateNow }
         stopping = true
         timer?.invalidate()
+        NotificationCenter.default.removeObserver(self)
+        island.hideIsland()
         store.engine.quit()
         return .terminateNow
     }
     private func installMenu() {
+        menuLanguage = AppLanguage.current
         let bar = NSMenu()
         let app = NSMenu()
         let edit = NSMenu()
@@ -112,16 +153,22 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
             item.submenu = menu
             bar.addItem(item)
         }
-        app.addItem(withTitle: "Настройки…", action: #selector(settings), keyEquivalent: ",").target = self
-        app.addItem(withTitle: "Проверить обновления…", action: #selector(check), keyEquivalent: "").target =
+        app.addItem(withTitle: L("Настройки…", "Settings…"), action: #selector(settings), keyEquivalent: ",")
+            .target = self
+        app.addItem(
+            withTitle: L("Проверить обновления…", "Check for Updates…"), action: #selector(check),
+            keyEquivalent: ""
+        ).target =
             self
         app.addItem(.separator())
         app.addItem(
-            withTitle: "Завершить Sprint", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        edit.title = "Правка"
+            withTitle: L("Завершить Sprint", "Quit Sprint"), action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q")
+        edit.title = L("Правка", "Edit")
         for (name, action, key) in [
-            ("Отменить", "undo:", "z"), ("Вырезать", "cut:", "x"), ("Копировать", "copy:", "c"),
-            ("Вставить", "paste:", "v"), ("Выделить всё", "selectAll:", "a"),
+            (L("Отменить", "Undo"), "undo:", "z"), (L("Вырезать", "Cut"), "cut:", "x"),
+            (L("Копировать", "Copy"), "copy:", "c"),
+            (L("Вставить", "Paste"), "paste:", "v"), (L("Выделить всё", "Select All"), "selectAll:", "a"),
         ] {
             edit.addItem(withTitle: name, action: Selector(action), keyEquivalent: key)
         }
@@ -133,12 +180,13 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         updates.check()
     }
     private func showSettings(_ page: SectionID) {
-        panel.performClose(nil)
+        panel.dismiss()
         if preferences == nil {
             let view = PreferencesView(store: store, route: route, updates: updates)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            window.title = "Sprint"
+            window.title =
+                Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Sprint"
             window.setContentSize(NSSize(width: 800, height: 610))
             window.isReleasedWhenClosed = false
             window.isRestorable = false
@@ -154,58 +202,76 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if NSApp.currentEvent?.type == .leftMouseUp, let event = store.notices.first, store.follow(event) {
             return
         }
-        if panel.isShown { panel.performClose(nil) } else { displayPanel() }
+        if panel.isShown { panel.dismiss() } else { displayPanel() }
     }
-    private func displayPanel() {
-        guard let button = indicator?.button else { return }
-        let visible = button.window?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        panel.contentSize = NSSize(
-            width: min(456, max(320, visible.width - 32)), height: min(594, max(280, visible.height - 44)))
-        panel.animates =
-            store.options.flag("animateTabs", true)
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    /// The primary display is stable even while other apps take keyboard focus.
+    private var islandScreen: IslandLayout? {
+        guard store.indicatorMode == .island, let screen = NSScreen.screens.first else { return nil }
+        return IslandLayout(screen, selection: store.islandSelection)
+    }
+
+    @objc private func displayChanged() {
+        if panel.isShown { panel.dismiss() }
+        render()
+    }
+
+    @objc private func localeChanged() {
+        if store.language == .system { store.applyLanguage() }
+    }
+
+    private func restoreIndicator() {
+        guard !stopping, let layout = islandScreen else { return }
+        island.display(in: layout)
+    }
+
+    private func displayPanel(from islandFrame: CGRect? = nil) {
+        guard !panel.isShown else { return }
         store.poll()
-        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        panel.contentViewController?.view.window?.makeKey()
+        if let layout = islandScreen {
+            let source = islandFrame ?? layout.rect(expanded: island.expanded)
+            panel.present(from: source, in: layout.visible, island: layout)
+            island.hideIsland()
+        } else if let button = indicator?.button {
+            panel.present(from: button)
+        }
     }
-    func popoverDidClose(_ notification: Notification) { store.layer = nil }
     private func render() {
-        guard let button = indicator?.button else { return }
+        guard !stopping, let indicator else { return }
+        if menuLanguage != AppLanguage.current {
+            installMenu()
+            #if DEBUG && SPRINT_MOCKS
+                preview?.title = MockPanel.windowTitle
+            #endif
+        }
+        let useIsland = islandScreen != nil
+        if indicator.isVisible == useIsland {
+            if panel.isShown { panel.dismiss() }
+            indicator.isVisible = !useIsland
+        }
+        if useIsland {
+            if !panel.isVisible { restoreIndicator() }
+            return
+        }
+        if island.isVisible { island.hideIsland() }
+        guard let button = indicator.button else { return }
         let metrics = store.dashboard.metrics
         let labels = metrics.map { $0.label + " " + $0.value }.joined(separator: ", ")
-        let note = store.notices.first?.data.str("text")
+        let note = store.notices.first.map { appText($0.data.str("text")) }
         button.setAccessibilityLabel("Sprint · " + (note ?? store.problem.nonempty ?? labels))
         button.toolTip = note ?? store.problem.nonempty ?? labels
-        let style = store.options.str("barStyle")
-        func title(_ details: Bool) -> NSAttributedString {
-            let result = NSMutableAttributedString()
-            for (index, metric) in metrics.enumerated() {
-                let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-                let value = (details ? metric.label + " " : "") + metric.value
-                let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-                if index > 0 { result.append(NSAttributedString(string: "  ", attributes: attrs)) }
-                var symbol = metric.symbol
-                if index == 0 {
-                    if note != nil {
-                        symbol = "bell.fill"
-                    } else if !store.problem.isEmpty || store.dashboard.stale {
-                        symbol = "icloud.slash"
-                    } else if updates.available != nil {
-                        symbol = "arrow.down.circle.fill"
-                    }
-                }
-                let attachment = NSTextAttachment()
-                let image = NSImage(systemSymbolName: symbol, accessibilityDescription: metric.label)
-                attachment.image = image?.withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-                attachment.bounds = CGRect(x: 0, y: -3, width: 16, height: 16)
-                result.append(NSAttributedString(attachment: attachment))
-                if !value.isEmpty { result.append(NSAttributedString(string: " " + value, attributes: attrs)) }
-            }
-            return result
+        let symbol: String?
+        if note != nil {
+            symbol = "bell.fill"
+        } else if !store.problem.isEmpty || store.dashboard.stale {
+            symbol = "icloud.slash"
+        } else if updates.available != nil {
+            symbol = "arrow.down.circle.fill"
+        } else {
+            symbol = nil
         }
-        var result = title(style == "detail" || style == "attention")
-        if result.size().width > 220 { result = title(false) }
-        button.attributedTitle = result
+        let strip = StatusStrip(metrics: metrics, style: store.options.str("barStyle"), leadingSymbol: symbol)
+        button.attributedTitle = strip.title
+        panel.statusStrip = strip
     }
     private func deliver(_ notice: Notice) {
         let id = notice.id.uuidString
@@ -220,15 +286,15 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     hasAuthorization = try await center.requestAuthorization(options: [.alert])
                 }
                 guard hasAuthorization else {
-                    store.flash("Уведомления отключены в macOS")
+                    store.flash(L("Уведомления отключены в macOS", "Notifications are disabled in macOS"))
                     return
                 }
                 guard notifications[id] != nil else { return }
                 let content = UNMutableNotificationContent()
                 content.title = "Sprint"
-                content.body = notice.data.str("text")
+                content.body = appText(notice.data.str("text"))
                 try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-            } catch { store.flash("Не удалось показать уведомление") }
+            } catch { store.flash(L("Не удалось показать уведомление", "Could not display notification")) }
         }
     }
     nonisolated func userNotificationCenter(

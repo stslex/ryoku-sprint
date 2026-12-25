@@ -7,23 +7,57 @@ struct Notice: Identifiable {
 }
 struct TabState {
     var focus: String?
-    var anchor: String?
     var expanded: String?
     var child: String?
     var folds: [String: Bool] = [:]
 }
 enum Layer { case history, filters }
-
 @MainActor final class Store: ObservableObject {
+    private let defaults: UserDefaults?
+    @Published var islandSelection: IslandSelection {
+        didSet {
+            guard islandSelection != oldValue else { return }
+            defaults?.set(islandSelection.items.map(\.rawValue), forKey: "islandMetrics")
+            redraw()
+        }
+    }
+    @Published var indicatorMode: IndicatorMode {
+        didSet {
+            guard indicatorMode != oldValue else { return }
+            defaults?.set(indicatorMode.rawValue, forKey: "indicatorMode")
+            redraw()
+        }
+    }
+    @Published var language: AppLanguage {
+        didSet {
+            guard language != oldValue else { return }
+            defaults?.set(language.rawValue, forKey: "interfaceLanguage")
+            applyLanguage()
+        }
+    }
     @Published var dashboard = Dashboard()
     @Published var tab = 0
-    @Published var layer: Layer?
+    @Published var layer: Layer? {
+        didSet { if layer == .history { acknowledgeEvents() } }
+    }
     @Published var views = Array(repeating: TabState(), count: 4)
-    @Published var problem = ""
+    private enum Problem { case engine, data }
+    @Published private var failure: Problem?
+    var problem: String {
+        switch failure {
+        case .engine:
+            L(
+                "Ядро недоступно. Проверьте, не запущена ли другая копия Sprint.",
+                "Engine unavailable. Check whether another copy of Sprint is running.")
+        case .data: L("Не удалось прочитать данные Sprint", "Could not read Sprint data")
+        case nil: ""
+        }
+    }
     @Published var feedback = ""
     @Published var undoCount = 0
     @Published var history: [Notice] = []
     @Published var notices: [Notice] = []
+    @Published private(set) var unreadEvents = Set<UUID>()
     let engine = Engine()
     let connections = Connections()
     private var loaded = false
@@ -45,11 +79,25 @@ enum Layer { case history, filters }
         get { views[index] }
         set { views[index] = newValue }
     }
-    init() {
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        islandSelection = IslandSelection(defaults?.stringArray(forKey: "islandMetrics") ?? [])
+        indicatorMode = IndicatorMode(rawValue: defaults?.string(forKey: "indicatorMode") ?? "") ?? .menu
+        language = AppLanguage(rawValue: defaults?.string(forKey: "interfaceLanguage") ?? "") ?? .system
+        language.activate()
         engine.received = { [weak self] in self?.receive($0) }
         engine.stopped = { [weak self] in self?.disconnected() }
         connections.send = { [weak self] in self?.engine.send($0) ?? false }
     }
+    func applyLanguage() {
+        language.activate()
+        objectWillChange.send()
+        #if DEBUG && SPRINT_MOCKS
+            engine.refreshLanguage()
+        #endif
+        redraw()
+    }
+
     func start() {
         ending = false
         do { try engine.start() } catch { disconnected() }
@@ -59,7 +107,7 @@ enum Layer { case history, filters }
         loaded = false
         probing = false
         if !ending {
-            problem = "Ядро недоступно. Проверьте, не запущена ли другая копия Sprint."
+            failure = .engine
             dashboard = Dashboard()
             resetProfile()
             redraw()
@@ -78,7 +126,7 @@ enum Layer { case history, filters }
         clearAt = Date().addingTimeInterval(8)
     }
     func command(_ line: String) {
-        if !engine.send(line) { flash("Нет связи со Sprint") }
+        if !engine.send(line) { flash(L("Нет связи со Sprint", "Cannot connect to Sprint")) }
     }
     func patch(_ values: Object) {
         guard let json = values.wire else { return }
@@ -86,14 +134,16 @@ enum Layer { case history, filters }
     }
     func choose(_ next: Int) {
         guard (0...2).contains(next), next != 2 || dashboard.showAgents else { return }
-        layer = nil
+        if layer == .history { layer = nil }
         tab = next
         if options.flag("rememberTab", true) { command("tab \(next)") }
     }
     func toggle(_ key: String) {
-        view.expanded = view.expanded == key ? nil : key
-        view.child = nil
-        view.focus = key
+        var next = view
+        next.expanded = next.expanded == key ? nil : key
+        next.child = nil
+        next.focus = key
+        view = next
     }
     func escape() {
         if layer != nil {
@@ -108,7 +158,7 @@ enum Layer { case history, filters }
     }
     func session(_ action: String, _ id: String) {
         guard !id.isEmpty, id.range(of: "[^A-Za-z0-9._-]", options: .regularExpression) == nil else {
-            flash("Сессия недоступна")
+            flash(L("Сессия недоступна", "Session unavailable"))
             return
         }
         command(action + " " + id)
@@ -116,7 +166,15 @@ enum Layer { case history, filters }
     }
     func open(_ url: URL) {
         guard URL.sprintLink(url.absoluteString) != nil else { return }
-        if NSWorkspace.shared.open(url) { close() } else { flash("Не удалось открыть ссылку") }
+        #if DEBUG && SPRINT_MOCKS
+            flash(L("Предпросмотр · Ссылка не открывается", "Preview · Links are disabled"))
+        #else
+            if NSWorkspace.shared.open(url) {
+                close()
+            } else {
+                flash(L("Не удалось открыть ссылку", "Could not open link"))
+            }
+        #endif
     }
     @discardableResult func follow(_ item: Notice) -> Bool {
         let data = item.data
@@ -128,12 +186,26 @@ enum Layer { case history, filters }
         } else {
             return false
         }
+        unreadEvents.remove(item.id)
         notices.removeAll { $0.id == item.id }
         expireLater()
         redraw()
         return true
     }
-    func clearHistory() { history = [] }
+    private func acknowledgeEvents() {
+        unreadEvents.removeAll()
+        // The separate, bar-only channel has no copy in history.
+        let shown = Set(history.map(\.id))
+        if notices.contains(where: { shown.contains($0.id) }) {
+            notices.removeAll { shown.contains($0.id) }
+            expireLater()
+            redraw()
+        }
+    }
+    func clearHistory() {
+        acknowledgeEvents()
+        history = []
+    }
     func refresh() {
         if !engine.running {
             start()
@@ -165,12 +237,15 @@ enum Layer { case history, filters }
         layer = nil
         views = Array(repeating: TabState(), count: 4)
         history = []
+        unreadEvents = []
         notices = []
         feedback = ""
         undoCount = 0
         resetNotifications()
     }
-    private func expireLater() { expires = Date().addingTimeInterval(Double(options.int("noticeSeconds", 15))) }
+    private func expireLater() {
+        expires = Date().addingTimeInterval(Double(options.int("noticeSeconds", 15)))
+    }
     func receive(_ object: Object?) {
         if object?.flag("setup") == true {
             settings("connections")
@@ -193,21 +268,21 @@ enum Layer { case history, filters }
             return
         }
         guard let object, let fresh = Dashboard.decode(object) else {
-            problem = "Не удалось прочитать данные Sprint"
+            failure = .data
             redraw()
             return
         }
         let changed = !loaded || dashboard.data.int("generation") != object.int("generation")
         let old = dashboard
         dashboard = fresh
-        problem = ""
+        failure = nil
         if changed {
             resetProfile()
             tab = min(2, max(0, object.int("tab")))
         }
         if !fresh.showAgents && tab == 2 {
-            tab = 0
-            layer = nil
+            tab = fresh.tabOrder.first ?? 0
+            if layer == .history { layer = nil }
         }
         if changed || old.options.int("refreshMinutes") != options.int("refreshMinutes") {
             nextRefresh = Date().addingTimeInterval(Double(options.int("refreshMinutes", 3)) * 60)
@@ -233,18 +308,26 @@ enum Layer { case history, filters }
         for item in object.rows("notices") {
             let notice = Notice(data: item)
             if item.flag("history") && allowed(notice, "history") {
+                if layer != .history { unreadEvents.insert(notice.id) }
                 history.insert(notice, at: 0)
                 history = Array(history.prefix(40))
             }
-            if item.flag("bar") && allowed(notice, "bar") {
+            if item.flag("bar") && allowed(notice, "bar")
+                && !(layer == .history && history.first?.id == notice.id)
+            {
                 if notices.isEmpty { expireLater() }
                 notices = Array((notices + [notice]).suffix(8))
             }
             if item.flag("desktop") && allowed(notice, "desktop") { notify(notice) }
         }
-        if object.flag("restored") { flash("Сессии восстановлены") }
-        if let count = object["archivedCount"] as? Int { flash("В архиве · \(count)", count: count) }
-        for key in ["uiError", "launchError"] { if let message = object[key] as? String { flash(message) } }
+        if !unreadEvents.isEmpty { unreadEvents.formIntersection(history.map(\.id)) }
+        if object.flag("restored") { flash(L("Сессии восстановлены", "Sessions restored")) }
+        if let count = object["archivedCount"] as? Int {
+            flash(L("В архиве · \(count)", "Archived · \(count)"), count: count)
+        }
+        for key in ["uiError", "launchError"] {
+            if let message = object[key] as? String { flash(appText(message)) }
+        }
         redraw()
     }
 }

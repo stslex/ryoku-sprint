@@ -30,4 +30,6 @@ ui.json
 /macOS/.build/
 /macOS/.swiftpm/
 /macOS/dist/
+/RyokuDesign/.build/
+/RyokuDesign/.swiftpm/
 *.xcuserstate

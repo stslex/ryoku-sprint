@@ -45,7 +45,7 @@ if key and len(base64.b64decode(key, validate=True)) != 32:
     raise ValueError("Invalid public key")
 with open(app + "/Contents/Info.plist", "wb") as file:
     plistlib.dump(dict(CFBundleName="Sprint",CFBundleDisplayName="Sprint",
-        CFBundleDevelopmentRegion="ru", CFBundleExecutable="Sprint",
+        CFBundleDevelopmentRegion="ru", CFBundleLocalizations=["ru","en"], CFBundleExecutable="Sprint",
         CFBundleIdentifier="io.github.stslex.RyokuSprint", CFBundlePackageType="APPL",
         CFBundleShortVersionString=version,CFBundleVersion=version,
         LSMinimumSystemVersion="26.0",LSUIElement=True, NSHighResolutionCapable=True,

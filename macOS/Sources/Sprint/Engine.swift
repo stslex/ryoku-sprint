@@ -97,11 +97,3 @@ struct Records {
         return process == nil
     }
 }
-extension Object {
-    var wire: String? {
-        guard JSONSerialization.isValidJSONObject(self),
-            let bytes = try? JSONSerialization.data(withJSONObject: self, options: .withoutEscapingSlashes)
-        else { return nil }
-        return String(data: bytes, encoding: .utf8)
-    }
-}

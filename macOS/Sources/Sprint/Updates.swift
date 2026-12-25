@@ -11,7 +11,8 @@ final class Updates: ObservableObject {
     }
     @Published private(set) var busy = false
     @Published private(set) var available: String?
-    @Published private(set) var status = ""
+    @Published private var statusText: () -> String = { "" }
+    var status: String { statusText() }
 
     var prepareToQuit: (() async -> Bool)?
 
@@ -28,7 +29,11 @@ final class Updates: ObservableObject {
                 Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""),
             rejected > installed
         {
-            status = "Предыдущая версия Sprint восстановлена или обновление прервано."
+            statusText = {
+                L(
+                    "Предыдущая версия Sprint восстановлена или обновление прервано.",
+                    "The previous version of Sprint was restored or the update was interrupted.")
+            }
         }
     }
 
@@ -54,7 +59,7 @@ final class Updates: ObservableObject {
                 return true
             }
             guard process.terminationStatus == 0 else { throw UpdateFailure.transaction }
-        } catch { status = Self.message(for: error) }
+        } catch { statusText = Self.message(for: error) }
         return false
     }
 
@@ -63,7 +68,7 @@ final class Updates: ObservableObject {
         busy = true
         candidate = nil
         available = nil
-        status = "Проверка обновлений…"
+        statusText = { L("Проверка обновлений…", "Checking for updates…") }
         Task {
             defer { busy = false }
             do {
@@ -79,14 +84,20 @@ final class Updates: ObservableObject {
                 candidate = try await UpdateFeed.latest(after: installed, rejected: rejected, key: key)
                 available = candidate?.version
                 if let available {
-                    status = "Доступно обновление Sprint \(available)."
+                    statusText = {
+                        L("Доступно обновление Sprint \(available).", "Sprint \(available) is available.")
+                    }
                 } else if let rejected, rejected > installed {
-                    status = "Обновление Sprint \(rejected) прервано. Ожидается следующий выпуск."
+                    statusText = {
+                        L(
+                            "Обновление Sprint \(rejected) прервано. Ожидается следующий выпуск.",
+                            "The update to Sprint \(rejected) was interrupted. Waiting for the next release.")
+                    }
                 } else {
-                    status = "Установлена актуальная версия Sprint."
+                    statusText = { L("Установлена актуальная версия Sprint.", "Sprint is up to date.") }
                 }
             } catch {
-                status = Self.message(for: error)
+                statusText = Self.message(for: error)
             }
         }
     }
@@ -94,11 +105,15 @@ final class Updates: ObservableObject {
     func install() {
         guard !busy, let candidate else { return }
         guard let prepareToQuit else {
-            status = "Sprint не готов к перезапуску. Обновление отложено."
+            statusText = {
+                L(
+                    "Sprint не готов к перезапуску. Обновление отложено.",
+                    "Sprint is not ready to restart. The update has been postponed.")
+            }
             return
         }
         busy = true
-        status = "Загрузка обновления…"
+        statusText = { L("Загрузка обновления…", "Downloading the update…") }
         Task {
             var directory: URL?
             var helper: Process?
@@ -136,7 +151,7 @@ final class Updates: ObservableObject {
                     limit: UpdateFeed.archiveLimit,
                     destination: archive
                 )
-                status = "Проверка пакета…"
+                statusText = { L("Проверка пакета…", "Verifying the package…") }
                 try await UpdateLocation.stage(location, candidate: candidate)
 
                 let process = try location.helper([
@@ -153,7 +168,7 @@ final class Updates: ObservableObject {
                     try await Task.sleep(for: .milliseconds(50))
                 }
 
-                status = "Подготовка к перезапуску…"
+                statusText = { L("Подготовка к перезапуску…", "Preparing to restart…") }
                 guard await prepareToQuit() else { throw UpdateFailure.prepare }
                 try Data().write(to: location.transaction.appendingPathComponent("commit"), options: .atomic)
                 handedOff = true
@@ -164,7 +179,7 @@ final class Updates: ObservableObject {
                 handedOff = false
                 throw UpdateFailure.prepare
             } catch {
-                status = Self.message(for: error)
+                statusText = Self.message(for: error)
             }
         }
     }
@@ -196,18 +211,49 @@ final class Updates: ObservableObject {
         return key
     }
 
-    private static func message(for error: Error) -> String {
+    private static func message(for error: Error) -> () -> String {
         switch error as? UpdateFailure {
-        case .disabled: return "Проверка подписанных обновлений отключена."
-        case .version: return "Не удалось определить допустимую версию Sprint."
-        case .signature: return "Не удалось подтвердить подпись обновления Sprint."
-        case .manifest: return "Некорректное описание обновления Sprint."
+        case .disabled:
+            return {
+                L("Проверка подписанных обновлений отключена.", "Checks for signed updates are disabled.")
+            }
+        case .version:
+            return {
+                L(
+                    "Не удалось определить допустимую версию Sprint.",
+                    "Could not determine a valid Sprint version.")
+            }
+        case .signature:
+            return {
+                L(
+                    "Не удалось подтвердить подпись обновления Sprint.",
+                    "Could not verify the Sprint update signature.")
+            }
+        case .manifest:
+            return {
+                L("Некорректное описание обновления Sprint.", "The Sprint update manifest is invalid.")
+            }
         case .transaction:
-            return
-                "Не удалось подготовить замену Sprint. Проверьте права на папку приложения и наличие незавершённого обновления."
-        case .package: return "Пакет Sprint не прошёл проверку."
-        case .prepare: return "Sprint не готов к перезапуску. Обновление отложено."
-        case .network, nil: return "Не удалось получить или установить обновление Sprint."
+            return {
+                L(
+                    "Не удалось подготовить замену Sprint. Проверьте права на папку приложения и наличие незавершённого обновления.",
+                    "Could not prepare to replace Sprint. Check the app folder permissions and look for an unfinished update."
+                )
+            }
+        case .package:
+            return { L("Пакет Sprint не прошёл проверку.", "The Sprint package failed verification.") }
+        case .prepare:
+            return {
+                L(
+                    "Sprint не готов к перезапуску. Обновление отложено.",
+                    "Sprint is not ready to restart. The update has been postponed.")
+            }
+        case .network, nil:
+            return {
+                L(
+                    "Не удалось получить или установить обновление Sprint.",
+                    "Could not download or install the Sprint update.")
+            }
         }
     }
 }

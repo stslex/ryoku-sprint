@@ -119,7 +119,7 @@ def archive_check(raw, version, terms, release):
                 require(not release or key and key == os.getenv("SPRINT_UPDATE_KEY"), "update key")
                 require(not key or len(base64.b64decode(key,validate=True))==32,"key format")
                 require(info == dict(CFBundleName="Sprint",CFBundleDisplayName="Sprint",
-                    CFBundleDevelopmentRegion="ru",CFBundleExecutable="Sprint",
+                    CFBundleDevelopmentRegion="ru",CFBundleLocalizations=["ru","en"],CFBundleExecutable="Sprint",
                     CFBundleIdentifier="io.github.stslex.RyokuSprint",CFBundlePackageType="APPL",
                     CFBundleShortVersionString=version,CFBundleVersion=version,
                     LSMinimumSystemVersion="26.0",LSUIElement=True, NSHighResolutionCapable=True,
