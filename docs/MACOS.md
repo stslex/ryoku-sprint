@@ -10,9 +10,11 @@ Sprint puts your Jira issues, pull requests, builds and local agent sessions in 
 1. Open [GitHub Releases](https://github.com/stslex/ryoku-sprint/releases). Choose a stable release tagged `macos-v…` and download **`Sprint-<version>-arm64.zip`** from its assets. The automatic source archives contain the code.
 2. Before opening the ZIP, run `shasum -a 256` followed by its path. Compare the result with a trusted digest obtained independently. **Sprint is ad hoc signed and has no Apple notarization.** The app's update verifier runs only after installation.
 3. Extract the ZIP into an empty folder. Move `Sprint.app` to a writable location such as `~/Applications` so the updater can put a backup beside it. If macOS blocks launch, verify the download before considering an exception for Sprint in **Privacy & Security**. Leave system protections enabled.
-4. Open `Sprint.app` in Finder. Look for counters in the menu bar. Sprint runs without a Dock icon. Click the counters, then the gear to open **Settings** in a separate window.
+4. Open `Sprint.app` in Finder. **Settings** opens on **Overview**. Reopening Sprint or clicking the gear in the panel brings back your last section while Sprint is running. Login and update launches stay in the background.
 
-Click outside the panel or switch apps to dismiss it. Sprint keeps refreshing in the background. To stop it, choose **Quit Sprint** in the panel footer.
+While Settings is open or minimized, Sprint appears in the Dock and ⌘Tab. The red close button, ⌘W and ⌘Q close Settings and remove Sprint from the Dock and ⌘Tab. The menu bar or Island and background sync stay active. To exit completely, choose **Quit Sprint** in the app menu or panel footer.
+
+Click outside the panel or switch apps to dismiss it.
 
 ### Connect a service
 
@@ -21,7 +23,9 @@ In **Settings → Connections**, click **Connect…** beside Jira, Bitbucket or 
 - **Import from MCP** — Click **Search MCP**. If a record lacks an address, enter the HTTPS base URL including the service path before selecting it. Check **Destination**, choose **Test and save** and confirm. A local Jenkins MCP command needs separate consent through **Start and test**.
 - **Enter manually** — Enter the HTTPS server address and API token. Jira and Bitbucket use Basic authentication with a username and Bearer authentication without one. Jenkins requires a username. Click **Test and save**.
 
-Sprint verifies the new connection before replacing the previous one. **Test all** checks saved connections. If Keychain is locked, unlock it and click **Refresh** in Connections. See [MCP discovery](../README.md#mcp-discovery) for supported clients and configuration fields.
+Sprint verifies the new connection before replacing the previous one. **Test all** checks saved connections. See [MCP discovery](../README.md#mcp-discovery) for supported clients and configuration fields.
+
+At startup the bundled `sprintctl` reads your profile from Keychain once. After an update or reinstall, macOS may ask for access again even if you previously chose **Always Allow**. Opening **Connections** shows the profile already loaded by the engine. If access was denied, edits stay disabled. Unlock Keychain if needed and click **Refresh** in **Connections** to retry. The panel's refresh button only syncs data with services while the engine is running.
 
 ### Update Sprint
 
@@ -225,7 +229,7 @@ Send one UTF-8 command per line on stdin. Read stdout continuously, buffering by
 | `{"setup":true}` | Open Connections. |
 | `{"connections":{…}}` | Match the numeric `id` to a pending request and check `ok`. ID 0 is used for the updater's health probe. |
 
-The [shared commands](../README.md#reusing-the-engine) include `refresh`, `agents`, `patch` and `quit`. For macOS connection requests, send `connections`, a space and a single JSON object, such as `connections {"id":1,"op":"list"}`. Supported operations are `list`, `find`, `select`, `import`, `discard`, `save`, `verify`, `remove`, `forget` and `health`.
+The [shared commands](../README.md#reusing-the-engine) include `refresh`, `agents`, `patch` and `quit`. For macOS connection requests, send `connections`, a space and a single JSON object, such as `connections {"id":1,"op":"snapshot"}`. Use `snapshot` for the in-memory service summary and `list` for an explicit Keychain reload. The `health` probe checks the current state without reading credentials. Other operations include `find`, `select`, `import`, `discard`, `save`, `verify`, `remove` and `forget`. Successful saves and imports include the new service summary.
 
 An import selection is single-use, bound to the service, candidate and exact destination, and expires after 90 seconds. See [Engine.swift](../macOS/Sources/Sprint/Engine.swift) and [native.rs](../src/native.rs).
 
@@ -244,7 +248,7 @@ python3 -B macOS/Scripts/stage_test.py "$archive"
 python3 -B macOS/Scripts/swap_test.py "$archive"
 ```
 
-The stage test verifies extraction and signatures on the original package. The swap test uses two disposable copies and a test engine. It covers locking, interrupted downloads and replacements, restart and rollback when the engine exits after its first snapshot.
+The stage test verifies extraction and signatures on the original package. The swap test uses two disposable copies and a test engine. It covers locking, interrupted downloads and replacements, restart, recovery after a simulated Keychain denial and rollback when the engine exits after its first snapshot.
 
 **Run the bundled engine test only in a fresh macOS account.** A temporary home still shares the login Keychain. The script refuses to run with an existing Sprint profile. It checks connection transport and the single-instance lock, then launches the real app and worker with agent tracking disabled.
 
@@ -291,4 +295,6 @@ The [macOS workflow](../.github/workflows/macos.yml) derives `0.8.N` from its ru
 
 If an upload fails, rerun the publication job with the same artifacts. CI retains artifacts for three days. A matching draft can receive missing files. A mismatch in existing files, tags or metadata blocks publication. Investigate privately and leave published versions intact.
 
-**On the Mac**, Sprint selects the newest compatible stable release with a valid signed manifest. After confirmation, the installer checks the downloaded ZIP's digest, version, architecture, bundle identifier and signatures. The app shuts down its engine and exits before the installer swaps bundles. A successful restart requires a valid snapshot, an accessible profile and a separate response from the live engine. If the new app fails to start correctly, the installer attempts to restore the previous copy. Sprint skips the rejected version and waits for a newer release.
+**On the Mac**, Sprint selects the newest compatible stable release with a valid signed manifest. After confirmation, the installer checks the downloaded ZIP's digest, version, architecture, bundle identifier and signatures. The app shuts down its engine and exits before the installer swaps bundles.
+
+The installer allows 90 seconds for a valid dashboard, an accessible profile and a separate health response from the live engine. If Keychain access was denied, **Connections → Refresh** can restore access and complete the check within that window. If the new app exits early or misses the deadline, the installer attempts to restore the previous copy. Sprint skips the rejected version and waits for a newer release.

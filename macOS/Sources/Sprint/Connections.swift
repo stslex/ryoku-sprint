@@ -3,8 +3,12 @@ import SwiftUI
 
 @MainActor final class Connections: ObservableObject {
     var send: (String) -> Bool = { _ in false }
-    @Published var servicesByID: Object = [:]
-    @Published var busy = false
+    // An empty dictionary means the profile is unavailable. Even a new profile
+    // includes a "configured" flag for every supported service.
+    @Published private(set) var servicesByID: Object = [:]
+    var hasProfile: Bool { !servicesByID.isEmpty }
+    @Published private var pending: String?
+    var busy: Bool { pending != nil }
     @Published var editing = false
     @Published var message = ""
     @Published var failed = false
@@ -12,27 +16,53 @@ import SwiftUI
     private var sequence = 0
     private var callback: ((Object) -> Void)?
     private var timeout: Task<Void, Never>?
+    private let timeoutDuration: Duration
+    private var opened = false
+
+    init(timeoutDuration: Duration = .seconds(90)) {
+        self.timeoutDuration = timeoutDuration
+    }
+
+    func snapshot() {
+        opened = true
+        request("snapshot")
+    }
+    func workerDidStart() {
+        if opened && !hasProfile { snapshot() }
+    }
 
     func request(
         _ op: String, service: String = "", fields: Object = [:], completion: ((Object) -> Void)? = nil
     ) {
         guard !busy else { return }
+        if op == "snapshot" || op == "list" {
+            guard !editing else { return }
+            if op == "list" {
+                servicesByID = [:]
+                results = [:]
+            }
+        } else {
+            guard hasProfile else { return }
+        }
         sequence += 1
         var body = fields
         body["id"] = sequence
         body["op"] = op
         if !service.isEmpty { body["service"] = service }
         guard let json = body.wire, json.utf8.count <= 16000, send("connections " + json) else {
+            if op == "snapshot" { servicesByID = [:] }
             message = "Не удалось передать запрос. Проверьте подключение к ядру и размер данных."
             failed = true
             return
         }
-        busy = true
-        failed = false
-        message = ""
+        pending = op
+        if op != "discard" {
+            failed = false
+            message = ""
+        }
         callback = completion
-        timeout = Task { [weak self, sequence] in
-            try? await Task.sleep(for: .seconds(90))
+        timeout = Task { [weak self, sequence, timeoutDuration] in
+            try? await Task.sleep(for: timeoutDuration)
             guard !Task.isCancelled, self?.sequence == sequence else { return }
             self?.receive([
                 "id": sequence, "ok": false,
@@ -41,20 +71,40 @@ import SwiftUI
         }
     }
     func receive(_ data: Object) {
-        guard busy, data.int("id") == sequence else { return }
+        guard let op = pending, data.int("id") == sequence else { return }
         timeout?.cancel()
-        if let latest = data["services"] as? Object { servicesByID = latest }
-        busy = false
-        failed = !data.flag("ok")
-        message = data.str("message").nonempty ?? (failed ? "Не удалось выполнить запрос" : "")
+        pending = nil
         let finish = callback
         callback = nil
-        finish?(data)
+        var reply = data
+        if data.flag("ok") {
+            let latest = data.obj("services")
+            if services.allSatisfy({ latest.obj($0)["configured"] is Bool }) {
+                servicesByID = latest
+                if op == "save" || op == "import" {
+                    results = [:]
+                    editing = false
+                }
+            } else if ["snapshot", "list", "save", "import", "remove", "forget"].contains(op) {
+                reply["ok"] = false
+                reply["message"] = "Не удалось выполнить запрос"
+            }
+        }
+        if op == "snapshot" && !reply.flag("ok") {
+            servicesByID = [:]
+            results = [:]
+        }
+        // Dismissing an MCP editor discards the candidate. Keep the save result visible.
+        if op != "discard" || !reply.flag("ok") {
+            failed = !reply.flag("ok")
+            message = reply.str("message").nonempty ?? (failed ? "Не удалось выполнить запрос" : "")
+        }
+        finish?(reply)
     }
     func disconnected() {
         timeout?.cancel()
         callback = nil
-        busy = false
+        pending = nil
         editing = false
         results = [:]
         servicesByID = [:]
@@ -68,10 +118,6 @@ import SwiftUI
                 response.str("message").nonempty ?? (response.flag("ok") ? "Проверено" : "Ошибка")
             self?.check(Array(ids.dropFirst()))
         }
-    }
-    func reload() {
-        results = [:]
-        request("list")
     }
 }
 
@@ -175,29 +221,31 @@ struct ConnectionList: View {
                 .foregroundStyle(model.failed ? RyokuInk.critical : Color.secondary)
                 .transition(motion.reveal)
             }
-            PreferencesGroup {
-                ForEach(services, id: \.self) { id in
-                    let current = model.servicesByID.obj(id)
-                    let configured = current.flag("configured")
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 8) {
-                            ServiceLabel(service: id).fixedSize()
-                            Spacer(minLength: 4)
-                            ViewThatFits(in: .horizontal) {
-                                serviceActions(id, configured: configured, compact: false)
-                                serviceActions(id, configured: configured, compact: true)
+            if model.hasProfile {
+                PreferencesGroup {
+                    ForEach(services, id: \.self) { id in
+                        let current = model.servicesByID.obj(id)
+                        let configured = current.flag("configured")
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 8) {
+                                ServiceLabel(service: id).fixedSize()
+                                Spacer(minLength: 4)
+                                ViewThatFits(in: .horizontal) {
+                                    serviceActions(id, configured: configured, compact: false)
+                                    serviceActions(id, configured: configured, compact: true)
+                                }
                             }
-                        }
-                        Text(current.str("address").nonempty ?? L("Не подключён", "Not connected"))
-                            .font(RyokuType.detail).textSelection(.enabled).foregroundStyle(
-                                RyokuInk.secondary
-                            )
-                            .padding(.leading, 38)
-                        if let result = model.results[id] {
-                            Text(connectionText(result)).font(RyokuType.detail).padding(.leading, 38)
-                                .transition(motion.reveal)
-                        }
-                    }.padding(.vertical, 6)
+                            Text(current.str("address").nonempty ?? L("Не подключён", "Not connected"))
+                                .font(RyokuType.detail).textSelection(.enabled).foregroundStyle(
+                                    RyokuInk.secondary
+                                )
+                                .padding(.leading, 38)
+                            if let result = model.results[id] {
+                                Text(connectionText(result)).font(RyokuType.detail).padding(.leading, 38)
+                                    .transition(motion.reveal)
+                            }
+                        }.padding(.vertical, 6)
+                    }
                 }
             }
             Label(
@@ -209,7 +257,7 @@ struct ConnectionList: View {
         .animation(motion.settle, value: model.results)
         .animation(motion.settle, value: model.message)
         .disabled(model.busy)
-        .onAppear { model.reload() }
+        .onAppear { model.snapshot() }
         .sheet(isPresented: $model.editing) {
             ConnectionEditor(model: model, service: service)
         }
@@ -244,7 +292,7 @@ struct ConnectionList: View {
             }
             .buttonStyle(RyokuActionStyle())
             .disabled(configured.isEmpty)
-            Button(refresh, systemImage: "arrow.clockwise") { model.reload() }
+            Button(refresh, systemImage: "arrow.clockwise") { model.request("list") }
                 .buttonStyle(RyokuActionStyle(compact ? .icon : .regular))
                 .accessibilityLabel(refresh).help(refresh)
             Spacer(minLength: 18)
@@ -259,6 +307,7 @@ struct ConnectionList: View {
             } label: {
                 Label(L("Забыть все", "Forget all"), systemImage: "trash")
             }.buttonStyle(RyokuActionStyle(.destructive))
+                .disabled(!model.hasProfile)
         }
         .controlSize(compact ? .small : .regular)
     }
@@ -417,8 +466,7 @@ struct ConnectionEditor: View {
                     if manual {
                         model.request(
                             "save", service: service,
-                            fields: ["address": address, "username": username, "token": token],
-                            completion: finish)
+                            fields: ["address": address, "username": username, "token": token])
                         token = ""
                     } else {
                         confirm = true
@@ -463,8 +511,7 @@ struct ConnectionEditor: View {
                 guard let selected else { return }
                 model.request(
                     "import", service: service,
-                    fields: ["candidate": selected, "address": destination, "confirm": true],
-                    completion: finish
+                    fields: ["candidate": selected, "address": destination, "confirm": true]
                 )
             }
         } message: {
@@ -477,12 +524,6 @@ struct ConnectionEditor: View {
                     : L(
                         "Данные доступа из выбранного MCP будут отправлены на указанный сервер.",
                         "Credentials from the selected MCP connection will be sent to this server."))
-        }
-    }
-    func finish(_ response: Object) {
-        if response.flag("ok") {
-            model.editing = false
-            model.reload()
         }
     }
 }

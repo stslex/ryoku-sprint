@@ -63,7 +63,7 @@ private struct PanelContent: View {
                 }.font(.callout)
             }
             if let version = updates.available {
-                Button(L("Обновить до \(version)…", "Update to \(version)…")) { store.settings("updates") }
+                Button(L("Обновить до \(version)…", "Update to \(version)…")) { store.settings(.updates) }
                     .buttonStyle(.link)
             }
             HStack(spacing: 2) {
@@ -244,6 +244,7 @@ private struct PanelPage: View {
     }
     var empty: some View {
         let setup = page < 2 && !data.flag("configured")
+        let locked = setup && data.str("error") == "Разблокируйте связку ключей"
         let busy = page < 2 && ((data.isEmpty && store.problem.isEmpty) || data.flag("refreshing"))
         let hidden = filterActive && !busy
         let title =
@@ -264,12 +265,17 @@ private struct PanelPage: View {
                 if active { ActivityRing(size: 36).frame(width: 46, height: 46) }
             } else {
                 StatusGlyph(
-                    page == 3 ? "bell" : setup ? "link" : "tray",
+                    page == 3 ? "bell" : locked ? "lock" : setup ? "link" : "tray",
                     tint: .accentColor, size: 46
                 ).accessibilityHidden(true)
             }
-            Text(title).font(.headline)
-            if setup && !busy {
+            Text(locked ? L("Нет доступа к подключениям", "Connections unavailable") : title).font(.headline)
+            if locked {
+                Text(L("В разделе «Подключения» нажмите «Обновить».", "Click Refresh in Connections."))
+                    .multilineTextAlignment(.center).foregroundStyle(RyokuInk.secondary)
+                Button(L("Открыть подключения", "Open Connections")) { store.settings(.connections) }
+                    .buttonStyle(RyokuActionStyle(.prominent))
+            } else if setup && !busy {
                 Text(
                     L(
                         "Добавьте Jira, Bitbucket или Jenkins.\nАгентов можно смотреть без подключений.",
@@ -277,7 +283,7 @@ private struct PanelPage: View {
                     )
                 )
                 .multilineTextAlignment(.center).foregroundStyle(RyokuInk.secondary)
-                Button(L("Настроить подключения", "Set up connections")) { store.settings("connections") }
+                Button(L("Настроить подключения", "Set up connections")) { store.settings(.connections) }
                     .buttonStyle(RyokuActionStyle(.prominent))
             } else if hidden && page != 3 {
                 Button(L("Показать фильтры", "Show filters")) {

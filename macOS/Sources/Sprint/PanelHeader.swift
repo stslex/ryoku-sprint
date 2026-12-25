@@ -55,7 +55,7 @@ struct PanelHeader: View {
                         .anchorPreference(key: RyokuTabAnchors.self, value: .center) { [.symbol(3): $0] }
                         .symbolEffect(.wiggle, options: .nonRepeating, value: store.history.first?.id)
                         .symbolEffectsRemoved(!motion.enabled)
-                        icon("gearshape", L("Настройки", "Settings")) { store.settings("overview") }
+                        icon("gearshape", L("Настройки", "Settings")) { store.settings(nil) }
                             .onHover { hoveringGear = $0 }
                     }
                 }.frame(width: inbox ? 72 : 106, alignment: .trailing)

@@ -109,7 +109,7 @@
             let invalid: Object = ["ok": false, "message": "Демо · Проверьте выбранное подключение"]
             switch request.op {
             case "health": return ["ok": true, "healthy": true]
-            case "list": return ["ok": true, "services": summary]
+            case "snapshot", "list": return ["ok": true, "services": summary]
             case "forget":
                 reset(configured: false)
                 return ["ok": true, "services": summary]

@@ -8,6 +8,8 @@ use sprintctl::{
     import::{self, Candidate, Connection},
     tokens::{Access, Source},
 };
+use std::collections::VecDeque;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 type Checked<T> = Result<T, &'static str>;
@@ -16,8 +18,14 @@ const INVALID: &str = "Проверьте параметры подключен�
 const EXPIRED: &str = "Снова выберите подключение и подтвердите адрес";
 const LIFETIME: Duration = Duration::from_secs(90);
 
+enum Read {
+    Startup,
+    Refresh(u64),
+}
+
 #[derive(Default)]
 pub(super) struct Session {
+    read: Option<Read>,
     found: Option<(Service, Vec<Candidate>)>,
     pending: Option<(Service, usize, Instant, Connection)>,
     verifying: Option<(u64, Instant)>,
@@ -61,7 +69,7 @@ impl Session {
         let mut candidate = list.get(index).ok_or(EXPIRED)?.select(address)?;
         let jenkins = matches!(&candidate.access.source, Source::JenkinsMcp(_));
         if jenkins && !candidate.base.is_empty() && !candidate.base.contains("://") {
-            candidate.base = format!("https://{}", candidate.base);
+            candidate.base.insert_str(0, "https://");
         }
         let profile = edited(Profile::default(), service, candidate)?;
         let base = profile.base(service).to_owned();
@@ -92,6 +100,65 @@ impl Session {
 }
 
 impl App {
+    pub(super) fn watch_native(&mut self, receiver: Receiver<Msg>) {
+        let mut pending = VecDeque::new();
+        self.native.read = Some(Read::Startup);
+        loop {
+            if let Some(request) = self.native.read.take() {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let result = Profile::load().map(|value| value.map(Box::new));
+                    let _ = proxy.send_event(Msg::ProfileLoaded(result));
+                });
+                if !self.await_profile(&receiver, &mut pending) {
+                    break;
+                }
+                if let Read::Refresh(id) = request {
+                    reply(id, self.snapshot());
+                }
+            }
+
+            let Some(msg) = pending.pop_front().or_else(|| receiver.recv().ok()) else {
+                break;
+            };
+            if matches!(msg, Msg::Quit) {
+                break;
+            }
+            if self.handle(&(), msg).is_err() {
+                self.data["uiError"] = json!("Не удалось сохранить изменения");
+                self.emit();
+                self.data.as_object_mut().unwrap().remove("uiError");
+            }
+        }
+    }
+
+    // macOS may keep a Keychain prompt open across quit or rollback. Listen
+    // for quit/EOF so the next worker can acquire owner.lock. Defer ordinary
+    // requests in order until the startup or manual read has finished.
+    fn await_profile(&mut self, receiver: &Receiver<Msg>, pending: &mut VecDeque<Msg>) -> bool {
+        for msg in receiver {
+            match msg {
+                Msg::Quit => break,
+                Msg::ProfileLoaded(saved) => {
+                    self.apply_profile(saved.map(|profile| profile.map(|p| *p)));
+                    return true;
+                }
+                Msg::Setup => {
+                    let _ = self.setup(&());
+                }
+                other => pending.push_back(other),
+            }
+        }
+        false
+    }
+
+    fn snapshot(&self) -> Checked<V> {
+        if self.data["error"].is_string() {
+            return Err(LOCKED);
+        }
+        Ok(json!({"services":summary(&self.profile)}))
+    }
+
     pub(super) fn connection(&mut self, req: V) {
         let Some(id) = req["id"].as_u64() else { return };
         match self.process_request(id, &req) {
@@ -102,6 +169,11 @@ impl App {
 
     fn process_request(&mut self, id: u64, req: &V) -> Checked<Option<V>> {
         let op = text(req, "op");
+        // Opening Settings and probing the worker must not touch Keychain or
+        // invalidate an in-flight verification or pending import.
+        if op == "snapshot" {
+            return self.snapshot().map(Some);
+        }
         if op == "health" {
             return if self.data["error"].is_string() {
                 Err(LOCKED)
@@ -125,13 +197,9 @@ impl App {
             return Ok(Some(json!({})));
         }
         if op == "list" {
-            let profile = Profile::load().map_err(|_| LOCKED)?.unwrap_or_default();
-            if self.profile != profile || self.data["error"].is_string() {
-                self.profile = profile;
-                self.reset();
-                self.refresh();
-            }
-            return Ok(Some(json!({"services":summary(&self.profile)})));
+            // Only the explicit Refresh action rereads the stored profile.
+            self.native.read = Some(Read::Refresh(id));
+            return Ok(None);
         }
         if self.data["error"].is_string() {
             return Err(LOCKED);
@@ -268,6 +336,100 @@ pub(super) fn expand_patch(current: &V, patch: &mut V) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app() -> App {
+        App::new(
+            Default::default(),
+            crate::Proxy(std::sync::mpsc::channel().0),
+            Default::default(),
+            false,
+        )
+    }
+
+    #[test]
+    fn no_profile_access_while_waiting_for_keychain() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender
+            .send(Msg::Connection(json!({"op":"snapshot"})))
+            .unwrap();
+        sender.send(Msg::Quit).unwrap();
+        let mut pending = VecDeque::new();
+        assert!(!app().await_profile(&receiver, &mut pending));
+        assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn snapshots_wait_for_startup_and_leave_import_and_verification_intact() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut app = app();
+        let profile = edited(Profile::default(), "jira", sample()).unwrap();
+        sender
+            .send(Msg::Connection(json!({"op":"snapshot"})))
+            .unwrap();
+        sender
+            .send(Msg::ProfileLoaded(Ok(Some(Box::new(profile)))))
+            .unwrap();
+        let mut queued = VecDeque::new();
+        assert!(app.await_profile(&receiver, &mut queued));
+        let [Msg::Connection(request)] = queued.make_contiguous() else {
+            panic!()
+        };
+        app.native.pending = Some(("jira", 2, Instant::now(), sample()));
+        app.native.verifying = Some((4, Instant::now()));
+        for id in 5..8 {
+            let reply = app.process_request(id, request).unwrap().unwrap();
+            assert_eq!(reply["services"]["jira"]["configured"], true);
+            assert!(!reply.to_string().contains("fixture-only"));
+        }
+        assert!(app.native.read.is_none());
+        assert!(app.native.pending.is_some());
+        assert_eq!(app.native.verifying.unwrap().0, 4);
+    }
+
+    #[test]
+    fn locked_snapshot_requires_manual_refresh_and_preserves_profile() {
+        let mut app = app();
+        let saved = edited(Profile::default(), "jira", sample()).unwrap();
+        app.apply_profile(Ok(Some(saved.clone())));
+        let before = app.snapshot().unwrap();
+        assert!(
+            app.process_request(1, &json!({"op":"list"}))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(app.native.read.take(), Some(Read::Refresh(1))));
+        app.apply_profile(Err(anyhow::anyhow!("cancelled")));
+        for op in ["snapshot", "health", "save", "remove"] {
+            assert_eq!(app.process_request(2, &json!({"op":op})), Err(LOCKED));
+        }
+        assert!(app.native.read.is_none());
+        assert!(app.profile.api.is_empty());
+        assert!(
+            app.process_request(3, &json!({"op":"list"}))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(app.native.read.take(), Some(Read::Refresh(3))));
+        app.apply_profile(Ok(Some(saved)));
+        assert!(app.process_request(0, &json!({"op":"health"})).is_ok());
+        assert_eq!(app.snapshot(), Ok(before));
+        assert!(app.native.read.is_none());
+    }
+
+    #[test]
+    fn denied_startup_never_returns_an_empty_profile() {
+        let mut app = app();
+        app.apply_profile(Err(anyhow::anyhow!("denied")));
+        assert_eq!(app.snapshot(), Err(LOCKED));
+        assert_eq!(app.process_request(0, &json!({"op":"health"})), Err(LOCKED));
+        assert!(app.native.read.is_none());
+        app.apply_profile(Ok(None));
+        assert_eq!(
+            app.snapshot().unwrap()["services"]["jira"]["configured"],
+            false
+        );
+    }
+
     #[test]
     fn edits_are_applied_in_order() {
         let mut current = sprintctl::preferences::defaults();

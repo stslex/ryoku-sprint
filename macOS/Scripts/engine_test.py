@@ -44,6 +44,13 @@ def run(archive):
                                stderr=sp.DEVNULL,timeout=10)
             assert duplicate.returncode != 0
             assert command('connections {"id":0,"op":"health"}')["connections"]["ok"] == keychain
+            snapshot = command('connections {"id":3,"op":"snapshot"}')["connections"]
+            assert snapshot["ok"] == keychain
+            if keychain:
+                assert set(snapshot["services"]) == {"jira", "bitbucket", "jenkins"}
+                assert all(not service["configured"] for service in snapshot["services"].values())
+            else:
+                assert "services" not in snapshot
             assert command('connections {"id":1,"op":"list"}')["connections"]["ok"] == keychain
             invalid = command('connections {"id":2,"op":"save","service":"jira","address":"bad","token":"synthetic-token"}')
             assert not invalid["connections"]["ok"]
@@ -63,7 +70,7 @@ def run(archive):
         # saved above disable agent polling in this isolated home.
         config = path/"Library/Application Support/sprintctl/ui.json"
         assert json.loads(config.read_bytes())["options"]["showAgents"] is False
-        app = sp.Popen([worker.with_name("Sprint"),"-SprintAutomaticUpdateChecks","NO"],
+        app = sp.Popen([worker.with_name("Sprint"),"--background","-SprintAutomaticUpdateChecks","NO"],
                        env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
         try:
             for attempt in range(100):

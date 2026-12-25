@@ -233,12 +233,15 @@ final class DashboardTests: XCTestCase {
             line = $0
             return true
         }
+        bridge.snapshot()
+        let empty = Dictionary(uniqueKeysWithValues: services.map { ($0, ["configured": false]) })
+        bridge.receive(["id": 1, "ok": true, "services": empty])
         bridge.request("save", service: "jira", fields: ["token": "a\nquit"])
         XCTAssertFalse(line.contains("\n"))
         XCTAssertTrue(line.hasPrefix("connections "))
-        bridge.receive(["id": 2, "ok": true])
+        bridge.receive(["id": 1, "ok": true])
         XCTAssertTrue(bridge.busy)
-        bridge.receive(["id": 1, "ok": false])
+        bridge.receive(["id": 2, "ok": false])
         XCTAssertTrue(bridge.failed)
         XCTAssertFalse(bridge.busy)
     }

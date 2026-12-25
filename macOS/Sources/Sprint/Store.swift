@@ -61,7 +61,11 @@ enum Layer { case history, filters }
     let engine = Engine()
     let connections = Connections()
     private var loaded = false
+    // The first dashboard can describe an inaccessible Keychain. Wait for the
+    // first usable dashboard, including one produced by an explicit retry.
+    private var needsConfirmation = CommandLine.arguments.contains("--sprint-update-ready")
     private var probing = false
+    private var confirmation: Task<Void, Never>?
     private var ending = false
     private var expires = Date.distantFuture
     private var clearAt = Date.distantFuture
@@ -69,7 +73,7 @@ enum Layer { case history, filters }
     private var nextPoll = Date.distantFuture
     var redraw: () -> Void = {}
     var close: () -> Void = {}
-    var settings: (String) -> Void = { _ in }
+    var settings: (SectionID?) -> Void = { _ in }
     var notify: (Notice) -> Void = { _ in }
     var resetNotifications: () -> Void = {}
     var ready: () -> Void = {}
@@ -105,7 +109,7 @@ enum Layer { case history, filters }
     private func disconnected() {
         connections.disconnected()
         loaded = false
-        probing = false
+        cancelProbe()
         if !ending {
             failure = .engine
             dashboard = Dashboard()
@@ -246,28 +250,46 @@ enum Layer { case history, filters }
     private func expireLater() {
         expires = Date().addingTimeInterval(Double(options.int("noticeSeconds", 15)))
     }
+    private func cancelProbe() {
+        confirmation?.cancel()
+        confirmation = nil
+        probing = false
+    }
+
+    private func confirmUpdate(_ result: Object) {
+        guard probing, confirmation == nil else { return }
+        guard result.flag("ok"), result.flag("healthy") else {
+            cancelProbe()
+            return
+        }
+        confirmation = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, !Task.isCancelled, self.probing, self.loaded,
+                self.engine.running, !self.ending, self.failure == nil,
+                self.dashboard.data.str("error").isEmpty
+            else { return }
+            self.probing = false
+            self.confirmation = nil
+            self.needsConfirmation = false
+            self.ready()
+        }
+    }
+
     func receive(_ object: Object?) {
         if object?.flag("setup") == true {
-            settings("connections")
+            settings(.connections)
             return
         }
         if let result = object?["connections"] as? Object {
             if result.int("id", -1) == 0 {
-                guard probing, result.flag("ok"), result.flag("healthy") else { return }
-                Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    guard probing, loaded, engine.running, !ending, dashboard.data.str("error").isEmpty else {
-                        return
-                    }
-                    probing = false
-                    ready()
-                }
+                confirmUpdate(result)
                 return
             }
             connections.receive(result)
             return
         }
         guard let object, let fresh = Dashboard.decode(object) else {
+            cancelProbe()
             failure = .data
             redraw()
             return
@@ -292,7 +314,12 @@ enum Layer { case history, filters }
         }
         if !loaded {
             loaded = true
-            if object.str("error").isEmpty && CommandLine.arguments.contains("--sprint-update-ready") {
+            connections.workerDidStart()
+        }
+        if needsConfirmation && !ending {
+            if !object.str("error").isEmpty {
+                cancelProbe()
+            } else if !probing {
                 probing = engine.send(#"connections {"op":"health","id":0}"#)
             }
         }

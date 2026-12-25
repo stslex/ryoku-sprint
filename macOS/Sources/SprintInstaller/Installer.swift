@@ -238,7 +238,7 @@ private struct InstallerPaths {
     }
 
     @MainActor
-    private func launch(arguments: [String] = []) async throws -> NSRunningApplication {
+    private func launch(arguments: [String] = ["--background"]) async throws -> NSRunningApplication {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
         configuration.createsNewApplicationInstance = true

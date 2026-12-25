@@ -29,7 +29,7 @@ The build for `TASK-3322` failed and an agent needs a reply. Sprint links both t
 
 | Platform | Install | Open Sprint |
 | --- | --- | --- |
-| macOS 26+ · Apple Silicon | Download the arm64 ZIP from [Releases](https://github.com/stslex/ryoku-sprint/releases). [Verify the first download](docs/MACOS.md#install) before opening it. | Click the menu bar counters. In **Settings → Overview**, choose **Island** to see counters around the camera cutout. |
+| macOS 26+ · Apple Silicon | Download the arm64 ZIP from [Releases](https://github.com/stslex/ryoku-sprint/releases). [Verify the first download](docs/MACOS.md#install) before opening it. | Open Sprint to show **Settings**. Click the menu bar counters to open the panel. In **Overview**, choose **Island** to see counters around the camera cutout. |
 | Linux · Ryoku Orpheus or QS Bar | [Install with Nix or Home Manager](#install). | Click the Sprint widget in the top bar. |
 
 ## Screenshots
@@ -179,6 +179,8 @@ The Sprint icon in the panel header doubles as a progress indicator. [Watch the 
 | Esc | Dismiss the menu, filters, history, details or panel |
 
 On macOS, **Settings → Overview** lets you choose [Menu bar or Island](docs/MACOS.md#indicator) and the interface language (System, Русский or English). Drag tabs in **Settings → Appearance** and counters in **Settings → Menu bar** to change their order. Buttons have accessible names. Settings take effect immediately. **Reset section** affects only the current page and can be undone.
+
+Sprint appears in the Dock and ⌘Tab while Settings is open. Close Settings with the red button, ⌘W or ⌘Q to keep the indicator and background sync running. Use **Quit Sprint** in the panel to exit completely.
 
 <p align="center">
   <picture>
@@ -339,6 +341,7 @@ The preview test renders nine images with fictional data at each scale (100%, 12
 | Symptom | Check |
 | --- | --- |
 | A dash in the bar | The service may be disconnected or waiting for its first response. Open Connections and run the test. |
+| macOS asks for Keychain access after an update | The bundled `sprintctl` reads the saved profile at startup. If you declined access, open **Settings → Connections** and click **Refresh** to try again. |
 | A Jira issue is missing | Check the assignee, open sprint, status filter and subtask grouping. |
 | No build status | Check the latest pull request commit for a build status and verify Jenkins access. |
 | A chat fails to open | Expand the row and check the source's navigation options. CLI clients need kitty on Linux or Terminal on macOS. |

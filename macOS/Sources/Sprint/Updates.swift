@@ -15,6 +15,7 @@ final class Updates: ObservableObject {
     var status: String { statusText() }
 
     var prepareToQuit: (() async -> Bool)?
+    var resumeAfterFailedInstall: () -> Void = {}
 
     private static let automaticKey = "SprintAutomaticUpdateChecks"
     private let defaults: UserDefaults
@@ -53,6 +54,7 @@ final class Updates: ObservableObject {
             if process.terminationStatus == 2 {
                 let config = NSWorkspace.OpenConfiguration()
                 config.createsNewApplicationInstance = true
+                config.arguments = ["--background"]
                 NSWorkspace.shared.openApplication(at: location.app, configuration: config) { _, _ in
                     DispatchQueue.main.async { NSApp.terminate(nil) }
                 }
@@ -117,12 +119,14 @@ final class Updates: ObservableObject {
         Task {
             var directory: URL?
             var helper: Process?
+            var drained = false
             var handedOff = false
             defer {
                 if !handedOff {
                     if let helper, helper.isRunning { helper.terminate() }
                     if let directory { try? FileManager.default.removeItem(at: directory) }
                     busy = false
+                    if drained { resumeAfterFailedInstall() }
                 }
             }
 
@@ -170,6 +174,7 @@ final class Updates: ObservableObject {
 
                 statusText = { L("Подготовка к перезапуску…", "Preparing to restart…") }
                 guard await prepareToQuit() else { throw UpdateFailure.prepare }
+                drained = true
                 try Data().write(to: location.transaction.appendingPathComponent("commit"), options: .atomic)
                 handedOff = true
                 NSApp.terminate(nil)

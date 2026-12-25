@@ -50,6 +50,8 @@ impl Proxy {
 }
 enum Msg {
     #[cfg(target_os = "macos")]
+    ProfileLoaded(Result<Option<Box<Profile>>>),
+    #[cfg(target_os = "macos")]
     Connection(V),
     #[cfg(target_os = "macos")]
     Checked(u64, u64, Result<Option<Box<Profile>>, &'static str>),
@@ -135,6 +137,47 @@ fn get(proxy: &Proxy, generation: u64, service: Service, url: &str) -> Reply {
 }
 
 impl App {
+    fn new(ui: Preferences, proxy: Proxy, dir: PathBuf, watch: bool) -> Self {
+        Self {
+            ui,
+            previous: V::Null,
+            undo: None,
+            proxy,
+            dir,
+            #[cfg(target_os = "macos")]
+            native: native::Session::default(),
+            watch,
+            profile: Profile::default(),
+            data: V::Null,
+            generation: 0,
+            busy: 0,
+            feed: agents::Feed::default(),
+            polling: false,
+            quota_reads: Default::default(),
+            #[cfg(target_os = "linux")]
+            form: None,
+        }
+    }
+
+    fn apply_profile(&mut self, saved: Result<Option<Profile>>) {
+        let locked = saved.is_err();
+        let profile = saved.ok().flatten().unwrap_or_default();
+        if self.generation != 0
+            && self.profile == profile
+            && self.data["error"].is_string() == locked
+        {
+            return;
+        }
+        self.reset();
+        self.profile = profile;
+        if locked {
+            self.data["error"] = json!("Разблокируйте связку ключей");
+        }
+        if self.watch {
+            self.refresh();
+        }
+    }
+
     fn emit(&mut self) {
         self.emit_sample("");
     }
@@ -655,32 +698,10 @@ fn run() -> Result<()> {
             }
         }
     });
-    let saved = Profile::load();
-    let mut app = App {
-        ui: Preferences::load(),
-        previous: V::Null,
-        undo: None,
-        proxy: proxy.clone(),
-        dir,
-        #[cfg(target_os = "macos")]
-        native: native::Session::default(),
-        watch,
-        profile: saved.as_ref().ok().cloned().flatten().unwrap_or_default(),
-        data: V::Null,
-        generation: 0,
-        busy: 0,
-        feed: agents::Feed::default(),
-        polling: false,
-        quota_reads: Default::default(),
-        #[cfg(target_os = "linux")]
-        form: None,
-    };
-    app.reset();
-    if saved.is_err() {
-        app.data["error"] = json!("Разблокируйте связку ключей");
-    }
+    let mut app = App::new(Preferences::load(), proxy.clone(), dir, watch);
+    #[cfg(not(target_os = "macos"))]
+    app.apply_profile(Profile::load());
     if watch {
-        app.refresh();
         thread::spawn(move || {
             for line in io::stdin().lock().lines().map_while(Result::ok) {
                 let msg = match line.as_str() {
@@ -723,16 +744,7 @@ fn run() -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        for msg in receiver {
-            if matches!(msg, Msg::Quit) {
-                break;
-            }
-            if app.handle(&events, msg).is_err() {
-                app.data["uiError"] = json!("Не удалось сохранить изменения");
-                app.emit();
-                app.data.as_object_mut().unwrap().remove("uiError");
-            }
-        }
+        app.watch_native(receiver);
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]

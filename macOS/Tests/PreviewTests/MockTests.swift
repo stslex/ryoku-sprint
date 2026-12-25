@@ -229,6 +229,10 @@ final class MockTests: XCTestCase {
         defer { store.engine.quit() }
         store.engine.show(.setup)
         let model = store.connections
+        model.snapshot()
+        for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(model.hasProfile)
+        XCTAssertFalse(model.servicesByID.obj("jira").flag("configured"))
         model.request("save", service: "jira", fields: ["address": "example.invalid", "username": "fake"])
         for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(model.busy)

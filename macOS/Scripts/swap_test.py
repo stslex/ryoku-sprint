@@ -22,30 +22,68 @@ def wait_for(predicate, seconds):
             raise TimeoutError("Update handoff timed out")
         time.sleep(0.15)
 
-def fixture(bundle, version, healthy):
+def worker(scenario):
+    script = """#!/bin/sh
+set -eu
+cd "$(dirname "$0")/../../.."
+echo "$PPID" >> ./started
+"""
+    if scenario == "keychain":
+        script += """echo '{"generation":1,"error":"Разблокируйте связку ключей","options":{"showAgents":false},"jira":{"rows":[]},"bitbucket":{"rows":[]},"feed":{"rows":[]}}'
+phase=locked
+check_pending() {
+    # Hold each state longer than the app's two-second readiness delay.
+    sleep 3
+    if [ -e .sprint-update-*/transaction/ready ] || [ ! -e .sprint-update-*/transaction/nonce ]; then
+        touch premature-ready
+    fi
+}
+"""
+    else:
+        script += """echo '{"generation":1,"options":{"showAgents":false},"jira":{"rows":[]},"bitbucket":{"rows":[]},"feed":{"rows":[]}}'
+phase=normal
+"""
+    if scenario == "rollback":
+        return script + "exit 1\n"
+    return script + """while read -r line; do
+    case "$line" in
+      quit) exit 0 ;;
+      hide-agents)
+        # With agents disabled each new generation acknowledges its snapshot.
+        case "$phase" in
+          locked)
+            check_pending
+            echo '{"generation":2,"options":{"showAgents":false},"jira":{"rows":[]},"bitbucket":{"rows":[]},"feed":{"rows":[]}}'
+            phase=unlocked ;;
+          unlocked) phase=clean ;;
+        esac ;;
+      *health*)
+        case "$phase" in
+          locked|unlocked) touch premature-health; continue ;;
+          clean)
+            check_pending
+            touch recovered
+            phase=normal ;;
+        esac
+        echo '{"connections":{"id":0,"ok":true,"healthy":true}}' ;;
+    esac
+done
+"""
+
+def fixture(bundle, version, scenario="restart"):
     plist = bundle / "Contents/Info.plist"
     data = plistlib.loads(plist.read_bytes())
     data.update(CFBundleShortVersionString=version, CFBundleVersion=version, SprintUpdateKey="")
     plist.write_bytes(plistlib.dumps(data))
     binary = bundle / "Contents/MacOS/sprintctl"
     binary.unlink()
-    binary.write_text("""#!/bin/sh
-set -eu
-cd "$(dirname "$0")/../../.."
-echo "$PPID" >> ./started
-echo '{"generation":1,"options":{"showAgents":false},"jira":{"rows":[]},"bitbucket":{"rows":[]},"feed":{"rows":[]}}'
-""" + ("""while read -r line; do
-    case "$line" in
-      quit) exit 0 ;;
-      *health*) echo '{"connections":{"id":0,"ok":true,"healthy":true}}' ;;
-    esac
-done
-""" if healthy else "exit 1\n"))
+    binary.write_text(worker(scenario), encoding="utf-8")
     binary.chmod(0o755)
     sp.run(["codesign","-f","-s","-",binary],check=True)
     sp.run(["codesign","-f","-s","-",bundle],check=True)
 
-def exercise(archive, failure):
+def exercise(archive, scenario):
+    failure = scenario == "rollback"
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         if str(root).startswith(("/private/var/", "/private/tmp/")):
@@ -57,7 +95,7 @@ def exercise(archive, failure):
         workspace.mkdir(mode=0o700)
         transaction.mkdir(mode=0o700)
         target = transaction / "Sprint.app"
-        if not failure:
+        if scenario == "restart":
             installer = app / "Contents/MacOS/SprintInstaller"
             args = [installer,"recover",app,"0.0.0"]
             (transaction/"update.zip").write_bytes(b"partial")
@@ -72,8 +110,8 @@ def exercise(archive, failure):
             assert not transaction.exists()
             transaction.mkdir(mode=0o700)
             shutil.copytree(app, target)
-            fixture(app,"1.0.1",True)
-            fixture(target,"1.0.0",True)
+            fixture(app,"1.0.1")
+            fixture(target,"1.0.0")
             (transaction/"commit").touch()
             (transaction/"staged").write_text("1.0.1")
             (workspace/"rejected").write_text("1.0.1")
@@ -83,8 +121,8 @@ def exercise(archive, failure):
             transaction.mkdir(mode=0o700)
             print("Passed active lock, interrupted download and interrupted swap recovery",flush=True)
         shutil.copytree(app, target)
-        fixture(app,"1.0.0",True)
-        fixture(target,"1.0.1",not failure)
+        fixture(app,"1.0.0")
+        fixture(target,"1.0.1",scenario)
         (transaction/"staged").write_text("1.0.1")
         # A separate, short-lived process emulates the old UI at handoff.
         try:
@@ -103,10 +141,14 @@ sys.exit(1)
 """,app,transaction],check=True)
             wait_for(lambda: not transaction.exists(),115)
             wait_for(lambda: (root/"started").exists() and len((root/"started").read_text().splitlines()) >= (2 if failure else 1),15)
+            if scenario == "keychain":
+                assert not (root/"premature-ready").exists(), "Ready before recovery and successful health check"
+                assert not (root/"premature-health").exists(), "Health requested before clean snapshot"
+                assert (root/"recovered").exists(), "Missing health probe after Keychain recovery"
             current = plistlib.loads((app/"Contents/Info.plist").read_bytes())
             assert current["CFBundleShortVersionString"] == ("1.0.0" if failure else "1.0.1")
             assert (workspace/"rejected").exists() == failure
-            print("Passed", "rollback" if failure else "restart",flush=True)
+            print("Passed", "Keychain recovery" if scenario == "keychain" else scenario,flush=True)
         finally:
             if (root/"started").is_file():
                 for pid in (root/"started").read_text().splitlines():
@@ -116,5 +158,5 @@ sys.exit(1)
                         os.kill(int(pid),signal.SIGTERM)
 
 if __name__ == "__main__":
-    for failure in (False,True):
-        exercise(sys.argv[1],failure)
+    for scenario in ("restart", "keychain", "rollback"):
+        exercise(sys.argv[1],scenario)

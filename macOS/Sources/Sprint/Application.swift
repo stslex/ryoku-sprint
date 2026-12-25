@@ -3,6 +3,25 @@ import Combine
 import SwiftUI
 import UserNotifications
 
+extension SettingsRoute {
+    static func launchPage(arguments: [String], event: NSAppleEventDescriptor?) -> SectionID? {
+        if arguments.contains("--settings") { return .connections }
+        if arguments.contains("--background") || arguments.contains("--sprint-update-ready") { return nil }
+        if let event, event.eventID == kAEOpenApplication,
+            event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        {
+            return nil
+        }
+        return .overview
+    }
+
+    // A reopen brings the retained window back without replacing its selection.
+    func select(_ requested: SectionID?, blocked: Bool) {
+        guard !blocked, let requested, requested != page else { return }
+        page = requested
+    }
+}
+
 @main @MainActor
 enum SprintMain {
     static func main() {
@@ -19,7 +38,7 @@ enum SprintMain {
 }
 
 @MainActor
-final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     #if DEBUG && SPRINT_MOCKS
         private let store = Store()
     #else
@@ -40,11 +59,14 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var timer: Timer?
     private var notifications: [String: Notice] = [:]
     private var stopping = false
-    private var wasBusy = false
     private var hasAuthorization = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
+        #if !(DEBUG && SPRINT_MOCKS)
+            let launchPage = SettingsRoute.launchPage(
+                arguments: CommandLine.arguments, event: NSAppleEventManager.shared().currentAppleEvent)
+        #endif
         if updates.recoverIfNeeded() { return }
         indicator = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = indicator.button else {
@@ -55,6 +77,7 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         button.action = #selector(toggle)
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         installMenu()
+        island.canHide = false
         island.onOpen = { [weak self] source in self?.displayPanel(from: source) }
         panel.onDismiss = { [weak self] in self?.restoreIndicator() }
         NotificationCenter.default.addObserver(
@@ -64,7 +87,7 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
             self, selector: #selector(localeChanged),
             name: NSLocale.currentLocaleDidChangeNotification, object: nil)
         store.close = { [weak self] in self?.panel.dismiss() }
-        store.settings = { [weak self] in self?.showSettings(SectionID(rawValue: $0) ?? .overview) }
+        store.settings = { [weak self] in self?.showSettings($0) }
         #if DEBUG && SPRINT_MOCKS
             preview = MockPanel.makeWindow(store: store, updates: updates)
             store.engine.animateAgents = { [weak self] in
@@ -86,26 +109,28 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         store.redraw = { [weak self] in self?.render() }
         store.ready = { [weak self] in self?.updates.markReady() }
         updates.prepareToQuit = { [weak self] in
-            guard let self, !self.store.connections.busy, !self.store.connections.editing else {
+            guard let self, !self.stopping, !self.store.connections.busy, !self.settingsBlocked else {
                 return false
             }
             self.panel.dismiss()
             return await self.store.shutdown()
         }
-        updates.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
-            guard let self else { return }
-            // An install can fail after draining the child. Keep this instance usable.
-            if self.wasBusy && !self.updates.busy && !self.store.engine.running && !self.stopping {
+        #if !(DEBUG && SPRINT_MOCKS)
+            updates.resumeAfterFailedInstall = { [weak self] in
+                guard let self, !self.stopping, !self.store.engine.running else { return }
                 self.store.start()
             }
-            self.wasBusy = self.updates.busy
-            self.render()
+        #endif
+        updates.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
+            self?.render()
         }.store(in: &observations)
         store.start()
-        if CommandLine.arguments.contains("--settings") { showSettings(.connections) }
         #if DEBUG && SPRINT_MOCKS
+            if CommandLine.arguments.contains("--settings") { showSettings(.connections) }
             if CommandLine.arguments.contains("--overview") { showSettings(.overview) }
             if CommandLine.arguments.contains("--agents") { showSettings(.agents) }
+        #else
+            if let launchPage { showSettings(launchPage) }
         #endif
         render()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -126,14 +151,11 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
             preview?.makeKeyAndOrderFront(nil)
             return true
         #else
-            if let preferences, preferences.isVisible {
-                preferences.makeKeyAndOrderFront(nil)
-            } else if !panel.isShown {
-                displayPanel()
-            }
-            return true
+            showSettings()
+            return false
         #endif
     }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if stopping { return .terminateNow }
         stopping = true
@@ -161,9 +183,24 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         ).target =
             self
         app.addItem(.separator())
+        #if DEBUG && SPRINT_MOCKS
+            let quitKey = "q"
+        #else
+            app.addItem(
+                withTitle: L("Закрыть настройки", "Close Settings"), action: #selector(closeSettings),
+                keyEquivalent: "w"
+            ).target = self
+            app.addItem(
+                withTitle: L("Оставить Sprint в фоне", "Keep Sprint in Background"),
+                action: #selector(closeSettings), keyEquivalent: "q"
+            ).target = self
+            app.addItem(.separator())
+            let quitKey = ""
+        #endif
         app.addItem(
             withTitle: L("Завершить Sprint", "Quit Sprint"), action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: "q")
+            keyEquivalent: quitKey
+        ).target = NSApp
         edit.title = L("Правка", "Edit")
         for (name, action, key) in [
             (L("Отменить", "Undo"), "undo:", "z"), (L("Вырезать", "Cut"), "cut:", "x"),
@@ -174,16 +211,35 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         NSApp.mainMenu = bar
     }
-    @objc private func settings() { showSettings(.overview) }
+    @objc private func settings() { showSettings() }
     @objc private func check() {
         showSettings(.updates)
         updates.check()
     }
-    private func showSettings(_ page: SectionID) {
+    private var settingsBlocked: Bool {
+        store.connections.editing || preferences?.attachedSheet != nil
+    }
+    @objc private func closeSettings() { preferences?.performClose(nil) }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender !== preferences || !settingsBlocked
+    }
+    func windowWillClose(_ notification: Notification) {
+        #if !(DEBUG && SPRINT_MOCKS)
+            guard !stopping, let window = notification.object as? NSWindow, window === preferences else {
+                return
+            }
+            NSApp.setActivationPolicy(.accessory)
+        #endif
+    }
+    private func showSettings(_ page: SectionID? = nil) {
+        guard !stopping else { return }
         panel.dismiss()
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        route.select(page, blocked: settingsBlocked)
         if preferences == nil {
             let view = PreferencesView(store: store, route: route, updates: updates)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+            window.delegate = self
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.title =
                 Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Sprint"
@@ -194,9 +250,11 @@ final class Application: NSObject, NSApplicationDelegate, UNUserNotificationCent
             window.setFrameAutosaveName("SprintPreferences")
             preferences = window
         }
-        if !store.connections.editing { route.page = page }
-        NSApp.activate()
+        if preferences?.isMiniaturized == true { preferences?.deminiaturize(nil) }
         preferences?.makeKeyAndOrderFront(nil)
+        // LaunchServices starts Sprint as an agent. A normal activation can
+        // leave Finder frontmost even after switching to the regular policy.
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
     }
     @objc private func toggle() {
         if NSApp.currentEvent?.type == .leftMouseUp, let event = store.notices.first, store.follow(event) {
