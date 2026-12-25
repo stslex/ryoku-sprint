@@ -30,14 +30,20 @@ fn related(row: &V, others: &[V]) -> V {
             .collect::<Vec<_>>()
     )
 }
-fn issue_links(row: &V, tasks: &[V]) -> V {
+fn issue_links(row: &V, tasks: &[V], include_titles: bool) -> V {
     let keys = list(&row["keys"]);
     json!(
         tasks
             .iter()
             .flat_map(|t| std::iter::once(t).chain(list(&t["children"])))
             .filter(|t| keys.contains(&t["id"]))
-            .map(|t| json!({"id":t["id"],"title":t["title"],"url":t["url"]}))
+            .map(|t| {
+                let mut link = json!({"id":t["id"],"url":t["url"]});
+                if include_titles {
+                    link["title"] = t["title"].clone();
+                }
+                link
+            })
             .collect::<Vec<_>>()
     )
 }
@@ -294,10 +300,8 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
         let row = &mut model["jira"]["rows"][i];
         row["prs"] = related(t, &prs);
         row["workers"] = related(t, &agents);
-        let urgent = t["group"] == "blocked"
-            || list(&t["children"]).iter().any(|c| c["group"] == "blocked")
-            || linked_urgent(&row["prs"], &prs)
-            || linked_urgent(&row["workers"], &agents);
+        // Waiting on a dependency is passive. Only actionable linked work needs attention.
+        let urgent = linked_urgent(&row["prs"], &prs) || linked_urgent(&row["workers"], &agents);
         row["urgent"] = json!(urgent);
         needs_attention += usize::from(urgent);
     }
@@ -305,11 +309,14 @@ pub fn dashboard(data: &V, feed: &V, ui: &Preferences) -> V {
         let row = &mut model["bitbucket"]["rows"][i];
         row["workers"] = related(p, &agents);
         row["issues"] = related(p, &tasks);
-        row["issueLinks"] = issue_links(p, &tasks);
+        row["issueLinks"] = issue_links(p, &tasks, true);
     }
     for (i, a) in agents.iter().enumerate() {
         model["feed"]["rows"][i]["issues"] = related(a, &tasks);
-        model["feed"]["rows"][i]["issueLinks"] = issue_links(a, &tasks);
+        // Issue visibility filters apply to the Issues tab. Keep context in Agents
+        // even when a related issue is temporarily hidden there.
+        model["feed"]["rows"][i]["issueLinks"] =
+            issue_links(a, rows(&data["jira"]), s["showNames"] != false);
     }
     // A blocked task, failed PR and waiting session on the same thread
     // count once. Unlinked work still counts even with Jira unavailable.
@@ -582,6 +589,54 @@ mod tests {
     }
 
     #[test]
+    fn waiting_has_no_alert_unless_related_work_needs_action() {
+        let mut data = json!({"jira":{"rows":[
+            {"id":"EX-1","group":"blocked","title":"Review","url":"https://example.org/browse/EX-1"},
+            {"id":"EX-2","group":"active"},
+            {"id":"EX-3","group":"blocked","parent":"EX-2"}
+        ]}});
+        let feed = json!({"rows":[{"identity":"a","keys":["EX-1"],"state":"running"}]});
+        let mut p = ui();
+        assert_eq!(dashboard(&data, &feed, &p)["needsAttention"], 0);
+        data["bitbucket"] = json!({"rows":[{"keys":["EX-1"],"ci":{"state":"failed"}}]});
+        assert_eq!(dashboard(&data, &feed, &p)["needsAttention"], 1);
+        p.options["showBlocked"] = json!(false);
+        let hidden = dashboard(&data, &feed, &p);
+        assert_eq!(
+            hidden["feed"]["rows"][0]["issueLinks"][0]["title"],
+            "Review"
+        );
+        assert_eq!(hidden["feed"]["rows"][0]["issues"], json!([]));
+    }
+
+    #[test]
+    fn hidden_agent_names_omit_issue_titles_without_changing_pr_links() {
+        let data = json!({
+            "jira":{"rows":[
+                {"id":"EX-1","group":"blocked","title":"Review","url":"https://example.org/browse/EX-1"},
+                {"id":"EX-2","group":"active","title":"Design","url":"https://example.org/browse/EX-2"}
+            ]},
+            "bitbucket":{"rows":[{"keys":["EX-2"]}]}
+        });
+        let feed = json!({"rows":[{"identity":"a","keys":["EX-1","EX-2"],"state":"running"}]});
+        let mut p = ui();
+        p.options["showBlocked"] = json!(false);
+        p.options["showNames"] = json!(false);
+        let view = dashboard(&data, &feed, &p);
+        assert_eq!(
+            view["feed"]["rows"][0]["issueLinks"],
+            json!([
+                {"id":"EX-1","url":"https://example.org/browse/EX-1"},
+                {"id":"EX-2","url":"https://example.org/browse/EX-2"}
+            ])
+        );
+        assert_eq!(
+            view["bitbucket"]["rows"][0]["issueLinks"][0]["title"],
+            "Design"
+        );
+    }
+
+    #[test]
     fn attention_count_follows_threads_and_includes_pending_unlinked_work() {
         let data = json!({
             "jira":{"rows":[
@@ -609,12 +664,12 @@ mod tests {
         p.options["showNested"] = json!(true);
         p.options["barAgentMode"] = json!("attention");
         let snapshot = dashboard(&data, &feed, &p);
-        assert_eq!(snapshot["needsAttention"], 5);
+        assert_eq!(snapshot["needsAttention"], 4);
         assert_eq!(snapshot["barAgents"], 4);
         assert_eq!(snapshot["readyCount"], 1);
         assert_eq!(snapshot["bitbucket"]["rows"][0]["urgent"], true);
         assert_eq!(snapshot["jira"]["rows"][0]["urgent"], true);
-        assert_eq!(snapshot["jira"]["rows"][1]["urgent"], true);
+        assert_eq!(snapshot["jira"]["rows"][1]["urgent"], false);
         assert_eq!(snapshot["jira"]["rows"][2]["urgent"], false);
         p.options["barAgentMode"] = json!("active");
         assert_eq!(dashboard(&data, &feed, &p)["barAgents"], 1);
@@ -623,7 +678,7 @@ mod tests {
         archive_ready(&feed, &mut p).unwrap();
         let archived = dashboard(&data, &feed, &p);
         assert_eq!(archived["readyCount"], 0);
-        assert_eq!(archived["needsAttention"], 4);
+        assert_eq!(archived["needsAttention"], 3);
     }
 
     #[test]

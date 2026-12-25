@@ -165,6 +165,46 @@ pub fn clean(settings: &V) -> V {
                 .collect::<Vec<_>>()
         );
     }
+    // Only stable presentation IDs can be persisted. Never store titles, work IDs or URLs.
+    for (field, allowed) in [
+        ("tabOrder", &["issues", "pulls", "agents"][..]),
+        (
+            "barOrder",
+            &["barIssues", "barPrs", "barAgents", "barAttention"][..],
+        ),
+        (
+            "issueOrder",
+            &["important", "blocked", "active", "review", "todo", "done"][..],
+        ),
+        ("prOrder", &["important", "open"][..]),
+        (
+            "agentOrder",
+            &[
+                "waiting",
+                "failed",
+                "unread",
+                "ready",
+                "running",
+                "limits",
+                "nestedLive",
+                "unknown",
+                "read",
+                "archived",
+                "nested",
+                "process",
+            ][..],
+        ),
+    ] {
+        if let Some(items) = settings[field].as_array() {
+            let mut ids = Vec::new();
+            for id in items.iter().filter_map(V::as_str) {
+                if allowed.contains(&id) && !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            result[field] = json!(ids);
+        }
+    }
     result["hiddenStates"] = hidden_states(settings);
     delivery(settings, &mut result);
     result
@@ -363,4 +403,24 @@ fn approval_and_limit_choices_are_bounded() {
     assert_eq!(defaults()["approvalMode"], "all");
     assert_eq!(defaults()["approvalTarget"], 2);
     assert_eq!(defaults()["limitProviders"], json!([]));
+}
+
+#[test]
+fn menu_order_is_stable_and_only_known_ids_are_saved() {
+    let cleaned = clean(&json!({
+        "barOrder": ["barAgents","unknown","barIssues","barAgents"],
+        "tabOrder": ["pulls",17,"issues","agents"],
+        "issueOrder": ["review","open","active"],
+        "prOrder": ["open","important"],
+        "agentOrder": ["ready","nestedLive","ignore","process"]
+    }));
+    assert_eq!(cleaned["barOrder"], json!(["barAgents", "barIssues"]));
+    assert_eq!(cleaned["tabOrder"], json!(["pulls", "issues", "agents"]));
+    assert_eq!(cleaned["issueOrder"], json!(["review", "active"]));
+    assert_eq!(cleaned["prOrder"], json!(["open", "important"]));
+    assert_eq!(
+        cleaned["agentOrder"],
+        json!(["ready", "nestedLive", "process"])
+    );
+    assert_eq!(clean(&cleaned), cleaned);
 }

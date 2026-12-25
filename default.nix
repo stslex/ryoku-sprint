@@ -4,7 +4,7 @@
 
 pkgs.rustPlatform.buildRustPackage {
   pname = "sprintctl";
-  version = "0.7.2";
+  version = "0.7.3";
   src = pkgs.lib.fileset.toSource {
     root = ./.;
     fileset = pkgs.lib.fileset.unions [

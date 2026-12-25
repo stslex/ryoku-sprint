@@ -34,9 +34,10 @@ fn group(status: &V) -> &'static str {
     let category = &status["statusCategory"]["key"];
     if category == "done" {
         "done"
-    } else if ["block", "блокир", "on hold"]
-        .iter()
-        .any(|s| name.contains(s))
+    } else if matches!(name.trim(), "waiting" | "в ожидании")
+        || ["block", "блокир", "on hold"]
+            .iter()
+            .any(|s| name.contains(s))
     {
         "blocked"
     } else if ["review", "ревью", "проверке кода"]
@@ -453,6 +454,9 @@ mod tests {
         for (name, category, want) in [
             ("Review", "new", "review"),
             ("Blocked", "indeterminate", "blocked"),
+            ("В ожидании", "new", "blocked"),
+            ("Waiting", "indeterminate", "blocked"),
+            ("Waiting for review", "indeterminate", "review"),
             ("Backlog", "new", "todo"),
             ("Develop", "indeterminate", "active"),
             ("Review", "done", "done"),

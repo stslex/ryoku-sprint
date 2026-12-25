@@ -25,36 +25,36 @@ ShellRoot {
         Component.onCompleted: {
             if (demo.liveDir) return;
             function issue(id, title, group, status) {
-                return {id: "MOB-" + id, title, group, status, url:"https://example.org/" + id};
+                return {id: "TASK-" + id, title, group, status, url:"https://example.org/" + id};
             }
             const now = Math.floor(Date.now()/1000);
             const sample = { configured:true, done:4, remaining:6, live:1, sessionCount:2,
                 jira: {synced:now, names:["Mobile · Sprint 42"], url:"https://example.org/", rows:[
-                    issue(804, "Добавить быстрый поиск по проектам", "active", "Development"),
-                    issue(812, "Сохранять позицию прокрутки", "active", "Development"),
-                    issue(829, "Настроить сборку для тестирования", "blocked", "Blocked"),
-                    issue(813, "Тёмная тема для календаря", "review", "Review"),
-                    issue(855, "Уведомления о встречах", "review", "Review"),
-                    issue(842, "Обновить экран настроек", "todo", "Backlog"),
-                    issue(802, "Прототип поиска", "done", "Done"),
-                    issue(803, "Новый экран профиля", "done", "Done"),
-                    issue(805, "Фильтры", "done", "Done"),
-                    issue(810, "Восстановление сессии", "done", "Done")
+                    issue(3308, "Добавить быстрый поиск по проектам", "active", "Development"),
+                    issue(3314, "Сохранять позицию прокрутки", "active", "Development"),
+                    issue(3322, "Настроить сборку для тестирования", "blocked", "Blocked"),
+                    issue(3317, "Тёмная тема для календаря", "review", "Review"),
+                    issue(3336, "Уведомления о встречах", "review", "Review"),
+                    issue(3328, "Обновить экран настроек", "todo", "Backlog"),
+                    issue(3302, "Прототип поиска", "done", "Done"),
+                    issue(3303, "Новый экран профиля", "done", "Done"),
+                    issue(3304, "Фильтры", "done", "Done"),
+                    issue(3310, "Восстановление сессии", "done", "Done")
                 ]},
                 bitbucket: {synced:now, url:"https://example.org/", rows:[
-                    {id:"#124",title:"Уведомления о встречах",keys:["MOB-855"],repo:"calendar",status:"Нужны правки",
-                    branch:"feature/MOB-855-reminders",target:"main",tasks:3,comments:4,approved:1,reviewers:2,attention:true,url:"https://example.org/pr124"},
-                    {id:"#128",title:"Тёмная тема для календаря",keys:["MOB-813"],repo:"mobile",status:"Одобрен",
-                    branch:"feature/MOB-813-dark",target:"main",tasks:0,comments:1,approved:2,reviewers:2,url:"https://example.org/pr128"}
+                    {id:"#124",title:"Уведомления о встречах",keys:["TASK-3336"],repo:"calendar",status:"Нужны правки",
+                    branch:"feature/TASK-3336-reminders",target:"main",tasks:3,comments:4,approved:1,reviewers:2,attention:true,url:"https://example.org/pr124"},
+                    {id:"#128",title:"Тёмная тема для календаря",keys:["TASK-3317"],repo:"mobile",status:"Одобрен",
+                    branch:"feature/TASK-3317-dark",target:"main",tasks:0,comments:1,approved:2,reviewers:2,url:"https://example.org/pr128"}
                 ]}
             };
             sample.feed = {offline:[],rows:[
-                {identity:"a",name:"Codex",keys:["MOB-804"],title:"Проверка поиска",state:"running",open:"Открыть чат",live:true,branch:"feature/MOB-804-search",project:"mobile"},
-                {identity:"b",name:"Hermes",provider:"hermes",orchestrator:"Agent Routes",keys:["MOB-829"],title:"Проверить сборку",state:"waiting",nested:true,client:"routes",live:true,branch:"build/MOB-829",project:"mobile"},
-                {identity:"c",name:"Codex",keys:["MOB-855"],title:"Анализ падения при входе",state:"unread",live:false,branch:"feature/MOB-855-reminders",project:"calendar"}
+                {identity:"a",name:"Codex",keys:["TASK-3308"],title:"Проверка поиска",state:"running",open:"Открыть чат",live:true,branch:"feature/TASK-3308-search",project:"mobile"},
+                {identity:"b",name:"Hermes",provider:"hermes",orchestrator:"Agent Routes",keys:["TASK-3322"],title:"Проверить сборку",state:"waiting",nested:true,client:"routes",live:true,branch:"build/TASK-3322",project:"mobile"},
+                {identity:"c",name:"Codex",keys:["TASK-3336"],title:"Анализ падения при входе",state:"unread",live:false,branch:"feature/TASK-3336-reminders",project:"calendar"}
             ]};
             sample.jira.rows[0].workers = [0];
-            sample.jira.rows[0].children = [{id:"MOB-901", title:"Поиск по названию", status:"В работе", url:"https://example.org/901"}];
+            sample.jira.rows[0].children = [{id:"TASK-3331", title:"Поиск по названию", status:"В работе", url:"https://example.org/3331"}];
             sample.attention=1;
             sample.needsAttention=2;
             sample.readyCount=0;

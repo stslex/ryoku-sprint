@@ -1228,7 +1228,7 @@ Item {
                 model: entry.linked.concat(entry.row.issueLinks || [])
                 delegate: Detail {
                     required property var modelData
-                    text: modelData.repo ? "PR " + modelData.id + "  ·  " + modelData.status + "  ·  " + modelData.repo : modelData.id + "  ·  " + modelData.title
+                    text: modelData.repo ? "PR " + modelData.id + "  ·  " + modelData.status + "  ·  " + modelData.repo : [modelData.id, modelData.title].filter(Boolean).join("  ·  ")
                     onFire: root.open(modelData.url)
                 }
             }
