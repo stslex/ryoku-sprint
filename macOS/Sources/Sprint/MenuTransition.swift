@@ -8,14 +8,18 @@ extension Metric {
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let rect = CGRect(x: 1, y: 1, width: 14, height: 14)
             let ring = SprintRing.shape(size: rect.width)
-            context.setFillColor(NSColor.black.withAlphaComponent(0.7).cgColor)
+            // NSTextAttachment can draw a template directly, without applying
+            // the status button's tint. Resolve the same ink as the count here.
+            let ink = NSColor.labelColor
+            context.setFillColor(ink.cgColor)
             context.addPath(ring.track.path(in: rect).cgPath)
             context.fillPath()
-            context.setFillColor(NSColor.black.cgColor)
+            context.setFillColor(ink.withAlphaComponent(1).cgColor)
             context.addPath(ring.path(in: rect).cgPath)
             context.fillPath()
             return true
         }
+        image.cacheMode = .never
         image.isTemplate = true
         return image
     }()
@@ -30,7 +34,8 @@ extension Metric {
 
     @ViewBuilder func barGlyph(override: String? = nil, size: CGFloat = 13) -> some View {
         if override == nil && usesMark {
-            Image(nsImage: Self.template).resizable().frame(width: size + 2, height: size + 2)
+            Image(nsImage: Self.template).renderingMode(.template).resizable().frame(
+                width: size + 2, height: size + 2)
         } else {
             Image(systemName: override ?? symbol).font(.system(size: size, weight: .medium))
         }

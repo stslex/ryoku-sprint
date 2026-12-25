@@ -53,6 +53,55 @@ final class MenuPlacementTests: XCTestCase {
         XCTAssertEqual(MenuPhase(progress: 0, desktop: false).opacity, 1)
     }
 
+    @MainActor func testSprintMarkFollowsTheCounterAcrossMenuAppearances() throws {
+        let issue = Metric(id: "barIssues", symbol: "checklist", label: "Issues", value: "8")
+        let strip = StatusStrip(metrics: [issue], style: "compact")
+        let positions = try XCTUnwrap(strip.centers[issue.id])
+        let width = Int(ceil(strip.title.size().width)) + 4
+        // Reuse the same attachment to catch a cached tint after a theme switch.
+        for scale in [1, 2] {
+            for mode in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+                let appearance = try XCTUnwrap(NSAppearance(named: mode))
+                let bitmap = try XCTUnwrap(
+                    NSBitmapImageRep(
+                        bitmapDataPlanes: nil, pixelsWide: width * scale, pixelsHigh: 24 * scale,
+                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+                let dark = mode == .darkAqua
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = context
+                context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                appearance.performAsCurrentDrawingAppearance {
+                    (dark ? NSColor.black : NSColor.white).setFill()
+                    NSRect(x: 0, y: 0, width: width, height: 24).fill()
+                    strip.title.draw(at: CGPoint(x: 2, y: 4))
+                }
+                NSGraphicsContext.restoreGraphicsState()
+
+                let origin = 2 + strip.title.size().width / 2
+                let split = Int((origin + positions.count) * CGFloat(scale))
+                let center = Int((origin + positions.symbol) * CGFloat(scale))
+                func contrast(_ range: Range<Int>) throws -> CGFloat {
+                    var peak: CGFloat = 0
+                    for x in range {
+                        for y in 0..<bitmap.pixelsHigh {
+                            let ink = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                            peak = max(peak, dark ? ink.redComponent : 1 - ink.redComponent)
+                        }
+                    }
+                    return peak
+                }
+                let digit = try contrast(split..<bitmap.pixelsWide)
+                XCTAssertGreaterThan(digit, 0.5)
+                // The accent alone must not make an otherwise invisible ring pass.
+                for side in [(center - 8 * scale)..<center, center..<(center + 8 * scale)] {
+                    XCTAssertEqual(try contrast(side), digit, accuracy: 0.2, "\(mode.rawValue) at \(scale)×")
+                }
+            }
+        }
+    }
+
     @MainActor func testIssueMarkIsATemplateAndNotificationsKeepPriority() throws {
         let issue = Metric(id: "barIssues", symbol: "checklist", label: "Issues", value: "2")
         let mark = try XCTUnwrap(issue.barIcon())
