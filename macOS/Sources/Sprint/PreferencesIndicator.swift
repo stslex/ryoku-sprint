@@ -172,7 +172,11 @@ struct DesktopWallpaper: View {
             context.fill(
                 Path(CGRect(origin: .zero, size: size)),
                 with: .linearGradient(
-                    Gradient(colors: [.cyan, .blue, .indigo]),
+                    Gradient(colors: [
+                        Color(red: 0.79, green: 0.89, blue: 0.97),
+                        Color(red: 0.41, green: 0.59, blue: 0.78),
+                        Color(red: 0.12, green: 0.21, blue: 0.32),
+                    ]),
                     startPoint: .zero, endPoint: CGPoint(x: w, y: h)))
             for layer in 0...2 {
                 let t = CGFloat(layer)
@@ -186,7 +190,9 @@ struct DesktopWallpaper: View {
                 path.addLine(to: CGPoint(x: 0, y: h))
                 path.closeSubpath()
                 let colors: [[Color]] = [
-                    [.mint, .cyan, .indigo], [.blue, .indigo, .purple], [.indigo, .purple, .pink],
+                    [.white.opacity(0.85), .white.opacity(0.06)],
+                    [Color(red: 0.24, green: 0.41, blue: 0.58), .white.opacity(0.22)],
+                    [Color(red: 0.1, green: 0.18, blue: 0.31), Color(red: 0.46, green: 0.67, blue: 0.89)],
                 ]
                 context.fill(
                     path,

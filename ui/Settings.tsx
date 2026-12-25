@@ -105,13 +105,37 @@ const keys = [
   [],
 ]
 const Icon = ({ name }: { name: string }) => <i aria-hidden="true">{name}</i>
+function SprintMark({ compact = false }) {
+  const size = compact ? 16 : 31
+  const ice = useId()
+  return (
+    <svg viewBox="256 256 512 512" width={size} height={size} aria-hidden="true">
+      <defs>
+        <linearGradient id={ice} x1=".35" y1="0" x2=".68" y2="1">
+          <stop offset="0" stopColor="#d9edff" />
+          <stop offset=".44" stopColor="#71baff" />
+          <stop offset="1" stopColor="#317ed3" />
+        </linearGradient>
+      </defs>
+      {[0, 45, 90, 135, 180, 225, 270, 315].map((angle) => (
+        <path
+          key={angle}
+          transform={`rotate(${angle} 512 512)`}
+          fill={compact ? 'var(--accent)' : angle === 0 ? `url(#${ice})` : 'var(--fg)'}
+          opacity={compact && angle !== 0 ? 0.7 : 1}
+          d="M619.04 310.69 Q625.61 298.33 637.78 305.25 A242 242 0 0 1 718.75 386.22 Q725.67 398.39 713.31 404.96 L676.23 424.68 Q663.87 431.25 656.8 419.17 A172 172 0 0 0 604.83 367.2 Q592.75 360.13 599.32 347.77Z"
+        />
+      ))}
+    </svg>
+  )
+}
 function Preview({ o, s }: { o: Options; s: Options }) {
   const detail = o.barStyle === 'detail',
     only = o.barStyle === 'attention'
   const metrics = only
     ? [['error_outline', 'К разбору', s.needsAttention]]
     : [
-        o.barIssues && ['checklist', 'Задачи', s.jira?.synced ? s.barIssues : '–'],
+        o.barIssues && ['sprint', 'Задачи', s.jira?.synced ? s.barIssues : '–'],
         o.barPrs && [
           o.barPrMode === 'failed' ? 'build' : 'merge',
           'PR',
@@ -131,12 +155,12 @@ function Preview({ o, s }: { o: Options; s: Options }) {
           {metrics.length ? (
             metrics.map(([icon, name, value]) => (
               <span key={icon} className={icon === 'error_outline' && value ? 'warn' : ''}>
-                <Icon name={icon} />
+                {icon === 'sprint' ? <SprintMark compact /> : <Icon name={icon} />}
                 {(only || detail) && name} {value}
               </span>
             ))
           ) : (
-            <Icon name="checklist" />
+            <SprintMark compact />
           )}
         </span>
         <span className="tray">
@@ -1089,13 +1113,7 @@ function App() {
             if (!e.button) send('drag')
           }}
         >
-          <svg viewBox="0 0 32 32" width="31" height="31" aria-hidden="true">
-            <path
-              fill="currentColor"
-              d="M3 16 11 4h7L10 16l8 12h-7zM14 16l8-12h7l-8 12 8 12h-7z"
-              transform="rotate(180 16 16)"
-            />
-          </svg>
+          <SprintMark />
           <span>Sprint</span>
         </div>
         <nav>

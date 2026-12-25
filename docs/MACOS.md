@@ -43,7 +43,7 @@ In **Settings → Overview** (**Настройки → Обзор**), choose whe
 
 *Overview shows both indicators with the current counters. The screenshots in this guide use fictional data.*
 
-**Menu bar** is the default. Left-click the counters to open the panel. While a notification is active, left-click follows it instead. Right-click always toggles the panel. In **Settings → Menu bar**, choose **Compact**, **With labels** or **Attention only**. Drag the counter grips to reorder them. **What to count** changes the meaning of each counter. Sprint drops labels if the strip gets too wide.
+**Menu bar** is the default. The monochrome Sprint mark identifies the Issues counter. Its number follows **What to count**, independently of the progress ring in the panel. Left-click the counters to open the panel. While a notification is active, left-click follows it instead. Right-click always toggles the panel. In **Settings → Menu bar**, choose **Compact**, **With labels** or **Attention only**. Drag the counter grips to reorder them. **What to count** changes the meaning of each counter. Sprint drops labels if the strip gets too wide.
 
 **Island** puts a black strip at the top center of the primary display. On displays with a camera cutout, the counters sit on either side of the camera. Hover for details, click to open the panel and click outside to return. The island overlays the menu bar. If it covers other controls, choose fewer counters.
 
@@ -79,7 +79,9 @@ Select **Island** to reveal **On the island** in Overview. Keep at least one cou
 | Refresh now | Click **Refresh** in the footer. The regular service interval is **Overview → Refresh interval**, from 1 to 30 minutes. |
 | Review finished sessions and events | Click the bell. **Archive · N** archives ready sessions locally. **Undo** appears briefly in the footer. **Clear history** leaves sessions and build status intact. |
 
-**Why the counts can differ.** The progress ring and **Done** cover all your assigned issues in open sprints after subtask grouping. The ring combines segments when individual marks would be too small. The **Issues** badge reflects visibility filters. A gray pause icon means an issue is on hold. A linked build failure takes precedence.
+**Reading the ring.** The panel and Overview show the same fraction inside the Sprint mark. For example, `3/5` means three of your five assigned issues in open sprints are complete. Sprint calculates the total after subtask grouping and before visibility filters. Each completed issue fills one segment clockwise from the upper right. For sprints larger than 20 issues, the ring fills 20 segments proportionally while the numbers remain exact. Hover for a comparison with the filtered **Issues** count. Without an active sprint, the eight-segment logo appears without a count. [Watch the ring advance from 1/5 to 3/5](media/progress.webp).
+
+A gray pause icon means an issue is on hold. A linked build failure takes precedence.
 
 **PR** shows approvals against the configured target. Expand a row to distinguish open review tasks from comments. Bitbucket's API data here provides no count of unresolved discussions. **Agents** can still link to a Jira issue hidden by the Issues filter.
 
@@ -135,7 +137,7 @@ The script builds and opens `macOS/dist/Sprint Preview.app`. Quit an earlier pre
 
 The pinned window shares state with the **Demo** menu bar item. Use the play button to replay the opening animation or click the actual indicator to try desktop materials, dismissal and focus. The sun or moon switches themes. The arrows switch between 456 × 594 and 320 × 280 pt. The circular arrow resets the sample scene.
 
-1. **Workday** starts with one completed issue out of five. Expand `TASK-3322`, then check **PR** for approvals. In **Agents**, expand the running Codex session to watch activity change every three seconds. **Refresh** completes a sample issue.
+1. **Workday** starts with one completed issue out of five. Expand `TASK-3322`, then check **PR** for approvals. In **Agents**, expand the running Codex session to watch activity change every three seconds. Click **Refresh** twice to see the progress ring move from `1/5` to `3/5`.
 2. **Long list** exercises scrolling and long titles. Try **Empty**, **Loading**, **Network error** and **No connections** for the other states.
 3. **Events** adds notifications and ready sessions. Choose **Island** in Overview, then hover, open the panel and click the bell. Check the unread count, archive ready sessions, undo the action and clear history.
 4. In **Settings → Agents**, click beside **Track agents** and then on the switch. Expand **Statuses**, **Sources** and **Details** near the bottom. Check that the opened section scrolls into view and a second click closes it.
@@ -167,7 +169,7 @@ python3 -B macOS/Scripts/documentation_media.py
 
 The [script](../macOS/Scripts/documentation_media.py) runs a [preview test](../macOS/Tests/PreviewTests/DocumentationTests.swift) with English sample data. ScreenCaptureKit records only the test process's own window. The desktop backdrop and camera cutout are fixtures. The recordings exclude the cursor, microphone and system audio.
 
-The script replaces the five stills and three looping WebP recordings in [docs/media](media/) and removes the temporary PNG frames. Check the [panel](media/panel.webp), [island](media/island.webp) and [settings](media/settings.webp) for readable labels and smooth transitions before committing. For the full motion, record with Reduce Motion off.
+The script replaces the five stills and four looping WebP recordings in [docs/media](media/) and removes the temporary PNG frames. Check the [panel](media/panel.webp), [progress ring](media/progress.webp), [island](media/island.webp) and [settings](media/settings.webp) for readable labels and smooth transitions before committing. For the full motion, record with Reduce Motion off.
 
 ## Build and run
 
@@ -196,6 +198,18 @@ open "$destination/Sprint.app"
 ```
 
 Always extract into an empty directory to avoid mixing builds. To keep this copy, move it to a writable app directory after quitting.
+
+### App icon
+
+Sprint and Sprint Preview bundle the same [asset catalog](../macOS/Resources/Assets.car) and [fallback icon](../macOS/Resources/Sprint.icns). In both appearances of Ice, eight identical segments form the logo. The first is blue, centered at 45° above the horizontal. Each spans 34° with an 11° gap. Keep the two SVGs in sync with [SprintRing on macOS](../macOS/Sources/Sprint/SprintIdentity.swift), [the Ryoku ring](../ryoku-sprint/content/SprintRing.qml) and [the Linux settings mark](../ui/Settings.tsx). Normal builds copy both resources unchanged.
+
+After editing the [graphite](../assets/sprint.svg) or [light](../assets/sprint-light.svg) artwork, run the following command using Xcode with Icon Composer support.
+
+```sh
+macOS/Scripts/icon.sh
+```
+
+The script uses the full artwork inside the [Icon Composer layers](../macOS/Scripts/icon.json), leaving the outer mask to macOS. It checks both appearances and prints the SHA-256 digests. Review the rendered icons, then update both resource digests in [privacy.py](../macOS/Scripts/privacy.py). Run the [verification checks](#verification) on a fresh package. Commit the source artwork, compiled resources and reviewed digests together.
 
 ### Engine transport
 
@@ -270,7 +284,7 @@ gh release list --repo "$repo"
 The [macOS workflow](../.github/workflows/macos.yml) derives `0.8.N` from its run number. Every branch push, pull request and manual run builds and checks the macOS package. Pull requests, manual runs and pushes to `master` also call the [Linux workflow](../.github/workflows/flake.yml). Other branches trigger Linux checks separately. Only an eligible push to `master` that passes both jobs can proceed to signing.
 
 1. **Build.** The build remaps compiler paths and scans the archive before moving it into `macOS/dist`. CI runs the Rust and Swift tests, privacy checks and packaged engine, stage and swap tests. The local preview suite and Clippy are separate checks.
-2. **Sign.** The signing job audits ZIP bytes, file inventory, paths, metadata, executable strings, license and fixed release text against the private terms. It signs the exact bytes of `manifest.json`, which records version, ZIP filename, architecture, minimum OS and SHA-256. It binds the approved hashes of the ZIP, manifest and binary `manifest.sig` to the job.
+2. **Sign.** The signing job audits ZIP bytes, file inventory, paths, metadata, executable strings, license, icon and fixed release text against the private terms. It signs the exact bytes of `manifest.json`, which records version, ZIP filename, architecture, minimum OS and SHA-256. It binds the approved hashes of the ZIP, manifest and binary `manifest.sig` to the job.
 3. **Publish.** Publication jobs queue separately. The [publisher](../macOS/Scripts/publish.py) verifies the tested commit is still on `master`, checks the draft owner, uploaders and all three asset hashes, and points `macos-v0.8.N` at that commit. It verifies the published assets again. A late older build leaves the newer release marked as latest.
 
 If an upload fails, rerun the publication job with the same artifacts. CI retains artifacts for three days. A matching draft can receive missing files. A mismatch in existing files, tags or metadata blocks publication. Investigate privately and leave published versions intact.

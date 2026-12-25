@@ -70,6 +70,7 @@ impl Form {
             .with_inner_size(LogicalSize::new(946, 704))
             .with_min_inner_size(LogicalSize::new(520, 428))
             .build(target)?;
+        window.gtk_window().set_icon_name(Some("sprintctl"));
         let host = window.default_vbox().context("GTK window")?;
         let style = gtk::CssProvider::new();
         let colors = theme::palette();

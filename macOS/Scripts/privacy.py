@@ -13,7 +13,12 @@ import zipfile
 
 ROOT = "Sprint.app/Contents/"
 BIN = {"MacOS/Sprint", "MacOS/sprintctl", "MacOS/SprintInstaller"}
-FILES = BIN | {"Info.plist", "_CodeSignature/CodeResources", "Resources/LICENSE"}
+# The signing job checks out only macOS/Scripts. Pin both reviewed icon resources here.
+ICON_HASHES = {
+    "Resources/Sprint.icns": "0b814d63a7952a248858af295758cab0b3e71f8e2387bf40ac3d84ddda91e00f",
+    "Resources/Assets.car": "a69019f0fa6ef85642a41344078c27a85904a53abb452151541d93f8a4e92e94",
+}
+FILES = BIN | {"Info.plist", "_CodeSignature/CodeResources", "Resources/LICENSE"} | set(ICON_HASHES)
 PUBLIC = "stslex/ryoku-sprint"
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", re.ASCII)
 LICENSE_HASH = "ce59e483b2550afe4efb12e5449a973afdf9e2d7ed714d1e7a6221ee6a7167ae"
@@ -113,6 +118,8 @@ def archive_check(raw, version, terms, release):
                 require(content.startswith(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"), name + ": architecture")
             if name == "Resources/LICENSE":
                 require(digest(content)==LICENSE_HASH, "license")
+            if name in ICON_HASHES:
+                require(digest(content)==ICON_HASHES[name], name + ": icon hash")
             if name == "Info.plist":
                 info = plistlib.loads(content)
                 key = info.get("SprintUpdateKey","")
@@ -121,6 +128,7 @@ def archive_check(raw, version, terms, release):
                 require(info == dict(CFBundleName="Sprint",CFBundleDisplayName="Sprint",
                     CFBundleDevelopmentRegion="ru",CFBundleLocalizations=["ru","en"],CFBundleExecutable="Sprint",
                     CFBundleIdentifier="io.github.stslex.RyokuSprint",CFBundlePackageType="APPL",
+                    CFBundleIconFile="Sprint.icns",CFBundleIconName="Sprint",
                     CFBundleShortVersionString=version,CFBundleVersion=version,
                     LSMinimumSystemVersion="26.0",LSUIElement=True, NSHighResolutionCapable=True,
                     NSAppleEventsUsageDescription="Sprint открывает Terminal для выбранной вами сессии.",

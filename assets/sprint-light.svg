@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Sprint</title>
+  <defs>
+    <path id="tile" d="M392 100H632C736 100 785 108 828 132C854 146 878 170 892 196C916 239 924 288 924 392V632C924 736 916 785 892 828C878 854 854 878 828 892C785 916 736 924 632 924H392C288 924 239 916 196 892C170 878 146 854 132 828C108 785 100 736 100 632V392C100 288 108 239 132 196C146 170 170 146 196 132C239 108 288 100 392 100Z"/>
+    <!-- Eight equal 34° sections, separated by 11°. The first one is blue. -->
+    <path id="segment" d="M619.04 310.69 Q625.61 298.33 637.78 305.25 A242 242 0 0 1 718.75 386.22 Q725.67 398.39 713.31 404.96 L676.23 424.68 Q663.87 431.25 656.8 419.17 A172 172 0 0 0 604.83 367.2 Q592.75 360.13 599.32 347.77Z"/>
+    <g id="ring">
+      <use xlink:href="#segment"/>
+      <use xlink:href="#segment" transform="rotate(45 512 512)"/>
+      <use xlink:href="#segment" transform="rotate(90 512 512)"/>
+      <use xlink:href="#segment" transform="rotate(135 512 512)"/>
+      <use xlink:href="#segment" transform="rotate(180 512 512)"/>
+      <use xlink:href="#segment" transform="rotate(225 512 512)"/>
+      <use xlink:href="#segment" transform="rotate(270 512 512)"/>
+      <use xlink:href="#segment" transform="rotate(315 512 512)"/>
+    </g>
+    <linearGradient id="base" x1="0.32" y1="0" x2="0.62" y2="1"><stop offset="0" stop-color="#fdfdfc"/><stop offset="0.4" stop-color="#f4f4f3"/><stop offset="0.78" stop-color="#e5e7e8"/><stop offset="1" stop-color="#f4f5f5"/></linearGradient>
+    <linearGradient id="arc" x1="0.28" y1="0" x2="0.64" y2="1"><stop offset="0" stop-color="#444a52"/><stop offset="0.4" stop-color="#272b31"/><stop offset="0.7" stop-color="#1f2227"/><stop offset="1" stop-color="#4c505a"/></linearGradient>
+    <linearGradient id="rim" x1="0.28" y1="0" x2="0.78" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.94"/><stop offset="0.18" stop-color="#ffffff" stop-opacity="0.42"/><stop offset="0.43" stop-color="#ffffff" stop-opacity="0.07"/><stop offset="0.68" stop-color="#ffffff" stop-opacity="0.21"/><stop offset="0.83" stop-color="#d9edff" stop-opacity="0.55"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.92"/></linearGradient>
+    <linearGradient id="under" x1="0.08" y1="0" x2="0.89" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/><stop offset="0.38" stop-color="#ffffff" stop-opacity="0.02"/><stop offset="0.68" stop-color="#040711" stop-opacity="0.03"/><stop offset="1" stop-color="#040711" stop-opacity="0.24"/></linearGradient>
+    <linearGradient id="ice" x1="0.35" y1="0" x2="0.68" y2="1"><stop offset="0" stop-color="#9bc9ff"/><stop offset="0.55" stop-color="#2174be"/><stop offset="1" stop-color="#317ed3"/></linearGradient>
+    <radialGradient id="bloom" cx="0.68" cy="0.3" r="0.22"><stop offset="0" stop-color="#9bc9ff" stop-opacity="0.075"/><stop offset="1" stop-color="#9bc9ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="lamp" cx="0.12" cy="0.025" r="0.51"><stop offset="0" stop-color="#ffffff" stop-opacity="0.93"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="footLight" cx="0.75" cy="1.08" r="0.42"><stop offset="0" stop-color="#d7e4f2" stop-opacity="0.66"/><stop offset="1" stop-color="#d7e4f2" stop-opacity="0"/></radialGradient>
+  </defs>
+  <use xlink:href="#tile" fill="url(#base)"/>
+  <use xlink:href="#tile" fill="url(#lamp)"/>
+  <use xlink:href="#tile" fill="url(#bloom)"/>
+  <use xlink:href="#tile" fill="url(#footLight)"/>
+  <use xlink:href="#tile" transform="translate(8 8) scale(0.984375)" fill="none" stroke="url(#under)" stroke-width="12" opacity="0.8"/>
+  <use xlink:href="#tile" transform="translate(3.5 3.5) scale(0.9931640625)" fill="none" stroke="url(#rim)" stroke-width="6" opacity="0.89"/>
+  <use xlink:href="#tile" transform="translate(16 16) scale(0.96875)" fill="none" stroke="url(#rim)" stroke-width="3" opacity="0.28"/>
+  <use xlink:href="#ring" transform="translate(0 12)" fill="#040711" stroke="#040711" stroke-width="32" opacity="0.009"/>
+  <use xlink:href="#ring" transform="translate(0 11)" fill="#040711" stroke="#040711" stroke-width="24" opacity="0.018"/>
+  <use xlink:href="#ring" transform="translate(0 10)" fill="#040711" stroke="#040711" stroke-width="16" opacity="0.026"/>
+  <use xlink:href="#ring" transform="translate(0 9)" fill="#040711" stroke="#040711" stroke-width="8" opacity="0.035"/>
+  <use xlink:href="#ring" transform="translate(0 3)" fill="#ffffff" opacity="0.55"/>
+  <use xlink:href="#ring" fill="url(#arc)"/>
+  <use xlink:href="#segment" fill="url(#ice)" stroke="url(#rim)" stroke-width="2.5"/>
+</svg>

@@ -4,10 +4,8 @@ import SwiftUI
 struct PanelHeader: View {
     @ObservedObject var store: Store
     @Environment(\.ryokuMotion) private var motion
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     @State private var hoveringGear = false
     private var model: Dashboard { store.dashboard }
-    private var data: Object { model.data }
     private var inbox: Bool { store.layer == .history }
     private var hasEvents: Bool { !store.unreadEvents.isEmpty || !model.ready.isEmpty }
     var body: some View {
@@ -16,12 +14,15 @@ struct PanelHeader: View {
                 if inbox {
                     icon("chevron.backward", L("Назад", "Back")) { store.layer = nil }
                 } else {
-                    emblem
+                    SprintMark(size: 42, progress: model.progress).help(model.progressHelp)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(inbox ? L("События", "Events") : "Sprint")
                         .font(RyokuType.title).lineLimit(1)
-                    if !inbox { subtitle }
+                    if !inbox && !model.sprintName.isEmpty {
+                        Text(model.sprintName).lineLimit(1).font(RyokuType.detail)
+                            .foregroundStyle(RyokuInk.secondary).help(model.sprintName)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
@@ -79,68 +80,7 @@ struct PanelHeader: View {
             }
         }
         .padding(.horizontal, RyokuMetrics.inset).padding(.top, 14).padding(.bottom, 12)
-        .background {
-            if !opaque {
-                RadialGradient(
-                    colors: [.cyan.opacity(0.16), .blue.opacity(0.07), .clear],
-                    center: .topLeading, startRadius: 0, endRadius: 255)
-                RadialGradient(
-                    colors: [.indigo.opacity(0.19), .clear],
-                    center: .topTrailing, startRadius: 0, endRadius: 230)
-            }
-        }
-    }
-
-    private var emblem: some View {
-        let total = data.int("sprintTotal")
-        let done = data.int("sprintDone")
-        let complete = total > 0 && done >= total
-        let color: Color = complete ? RyokuInk.positive : RyokuInk.accent
-        return ProgressRing(
-            value: total > 0 ? Double(done) / Double(total) : 0, tint: color, start: complete ? .mint : .cyan,
-            segments: total
-        ) {
-            Image(systemName: complete ? "checkmark" : "chevron.forward.2")
-                .font(.system(size: 17, weight: .heavy, design: .rounded))
-                .foregroundStyle(color.gradient)
-                .contentTransition(motion.enabled ? .symbolEffect(.replace) : .identity)
-                .symbolEffect(.bounce, value: done)
-                .symbolEffectsRemoved(!motion.enabled)
-        }
-        .frame(width: 40, height: 40)
-        .background(color.opacity(0.075), in: Circle())
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var subtitle: some View {
-        let total = data.int("sprintTotal")
-        let names = data.obj("jira").strings("names").joined(separator: ", ")
-        if total > 0 {
-            let progress = HStack(spacing: 3) {
-                Text(L("Готово", "Done"))
-                CountText(data.int("sprintDone"))
-                Text(L("из", "of"))
-                CountText(total)
-            }.fixedSize().fontWeight(.semibold).foregroundStyle(RyokuInk.accent)
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(RyokuInk.accent.opacity(0.10), in: Capsule())
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    if !names.isEmpty { Text(names).lineLimit(1).fixedSize() }
-                    progress
-                }
-                progress
-            }.font(RyokuType.detail).foregroundStyle(RyokuInk.secondary)
-                .help(
-                    [
-                        names,
-                        L(
-                            "Весь спринт до фильтров. В списке задач — \(model.tasks.count)",
-                            "Entire sprint before filters. Issues shown: \(model.tasks.count)"),
-                    ].compactJoined)
-        } else if !names.isEmpty {
-            Text(names).lineLimit(1).font(RyokuType.detail).foregroundStyle(RyokuInk.secondary)
-        }
+        .background { IceGlow() }
     }
 
     private func icon(

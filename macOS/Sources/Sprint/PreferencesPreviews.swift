@@ -4,35 +4,11 @@ import SwiftUI
 struct SprintSummary: View {
     let model: Dashboard
     var body: some View {
-        let total = model.data.int("sprintTotal")
-        let done = model.data.int("sprintDone")
-        let name = model.data.obj("jira").strings("names").joined(separator: ", ")
-        HStack(spacing: 16) {
-            ProgressRing(
-                value: total > 0 ? Double(done) / Double(total) : 0,
-                tint: total > 0 && done >= total ? RyokuInk.positive : RyokuInk.accent,
-                start: RyokuInk.teal, segments: total
-            ) {
-                if total > 0 {
-                    HStack(spacing: 0) {
-                        CountText(Int((100 * Double(done) / Double(total)).rounded()))
-                        Text("%").font(.caption.weight(.bold)).baselineOffset(3)
-                    }.font(.system(size: 14, weight: .semibold, design: .rounded))
-                } else {
-                    Image(systemName: "chevron.forward.2").font(.title2.bold()).foregroundStyle(
-                        RyokuInk.accent)
-                }
-            }.frame(width: 52, height: 52).accessibilityHidden(true)
+        HStack(spacing: 14) {
+            SprintMark(size: 52, progress: model.progress).help(model.progressHelp)
             VStack(alignment: .leading, spacing: 5) {
-                Text(name.nonempty ?? "Sprint").font(RyokuType.title).lineLimit(2)
-                if total > 0 {
-                    HStack(spacing: 4) {
-                        Text(L("Выполнено", "Completed"))
-                        CountText(done)
-                        Text(L("из", "of"))
-                        CountText(total)
-                    }.foregroundStyle(RyokuInk.secondary)
-                } else {
+                Text(model.sprintName.nonempty ?? "Sprint").font(RyokuType.title).lineLimit(2)
+                if model.progress == nil {
                     Text(
                         model.data.flag("configured")
                             ? L("Нет активного спринта", "No active sprint")
@@ -78,8 +54,7 @@ struct MenuCounters: View {
         HStack(spacing: miniature ? 6 : 8) {
             ForEach(metrics) { metric in
                 HStack(spacing: miniature ? 2 : 4) {
-                    Image(systemName: metric.symbol).font(
-                        .system(size: miniature ? 10 : 13, weight: .medium))
+                    metric.barGlyph(size: miniature ? 10 : 13)
                     if labels { Text(metric.label) }
                     if let count = Int(metric.value) {
                         CountText(count)

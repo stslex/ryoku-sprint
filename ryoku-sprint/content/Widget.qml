@@ -23,7 +23,7 @@ Item {
             return [urgent];
         const rows = [];
         if (options.barIssues !== false)
-            rows.push(["checklist", service?.jira.synced ? snapshot.barIssues ?? service.remaining : "–", "Задачи"]);
+            rows.push(["sprint", service?.jira.synced ? snapshot.barIssues ?? service.remaining : "–", "Задачи"]);
         if (options.barPrs !== false)
             rows.push([options.barPrMode === "failed" ? "build" : "merge", service?.bitbucket.synced ? snapshot.barPrs
                                                                                                        ?? service.pulls.length :
@@ -32,7 +32,7 @@ Item {
             rows.push(["smart_toy", snapshot.barAgents ?? service.live, "AI"]);
         if (options.barAttention !== false)
             rows.push(urgent);
-        return rows.length ? rows : [["checklist", "", "Sprint"]];
+        return rows.length ? rows : [["sprint", "", "Sprint"]];
     }
     // The host can reduce the available width after another widget appears.
     // Prefer keeping every counter over clipping digits at either end.
@@ -80,11 +80,24 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool alert: index === 0 && (!!root.notice || root.warning)
+                readonly property bool sprint: !alert && modelData[0] === "sprint"
                 readonly property color ink: alert || (modelData[3] && root.count > 0) ? (Theme.bright.hslLightness
                                                                                           > .5 ? "#f5bf7d" : "#905009") :
                                                                                          Theme.accent
                 spacing: (root.detail ? 2 : 4) * root.s
+                Loader {
+                    anchors.verticalCenter: parent.verticalCenter
+                    active: parent.sprint
+                    visible: active
+                    width: 16 * root.s
+                    height: width
+                    sourceComponent: SprintRing {
+                        ink: Theme.accent
+                        track: Qt.rgba(ink.r, ink.g, ink.b, .7)
+                    }
+                }
                 Text {
+                    visible: !parent.sprint
                     anchors.verticalCenter: parent.verticalCenter
                     text: parent.alert ? (root.notice ? "notifications_active" : "cloud_off") : parent.modelData[0]
                     width: 16 * root.s

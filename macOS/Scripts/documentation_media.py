@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DESTINATION = ROOT / "docs" / "media"
 STILLS = ("panel", "overview-light", "overview-dark", "agents-light", "agents-dark")
-RECORDINGS = ("panel", "island", "settings")
+RECORDINGS = ("panel", "progress", "island", "settings")
 
 
 def encode(raw: Path, output: Path):

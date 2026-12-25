@@ -121,6 +121,17 @@ extension PanelPreviewTests {
             try await pause(800)
         }
 
+        store.engine.show(.normal, reset: true)
+        try await record("progress") {
+            try await pause(500)
+            for done in 2...3 {
+                store.command("refresh")
+                try await pause(1650)
+                XCTAssertEqual(store.dashboard.progress?.done, done)
+            }
+            try await pause(650)
+        }
+
         store.engine.show(.event, reset: true)
         store.views = Array(repeating: TabState(), count: 4)
         store.indicatorMode = .island
@@ -141,6 +152,11 @@ extension PanelPreviewTests {
         store.clearHistory()
         store.notices = []
         store.engine.show(.normal, reset: true)
+        // Show a partially completed sprint in both appearance stills.
+        store.engine.board.finishRefresh()
+        store.engine.board.finishRefresh()
+        store.dashboard = Dashboard(store.engine.board.snapshot())
+        XCTAssertEqual(store.dashboard.progress?.counts, "3/5")
         present(PreferencesView(store: store, route: route, updates: updates), width: 800, height: 650)
         for dark in [true, false] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -149,10 +165,13 @@ extension PanelPreviewTests {
                 try await still(page.rawValue + (dark ? "-dark" : "-light"))
             }
         }
+        store.engine.show(.normal, reset: true)
         route.page = .overview
         store.indicatorMode = .menu
         try await record("settings") {
-            try await pause(850)
+            try await pause(500)
+            store.command("refresh")
+            try await pause(1500)
             store.indicatorMode = .island
             try await pause(1500)
             route.page = .pulls
@@ -172,6 +191,7 @@ extension PanelPreviewTests {
                             clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
             }
             try await pause(1500)
+            store.engine.show(.normal, reset: true)
             store.indicatorMode = .menu
             route.page = .overview
             try await pause(850)

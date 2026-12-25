@@ -514,6 +514,36 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideNone
     }
+    component SprintMark: SprintRing {
+        id: mark
+        total: root.total
+        done: root.done
+        motion: root.active && root.motion
+        ink: root.blue
+        track: hasSprint ? Qt.rgba(Theme.bright.r, Theme.bright.g, Theme.bright.b, .21) : Theme.bright
+        Label {
+            readonly property string counts: root.total ? root.done + "/" + root.total : ""
+            readonly property bool stacked: counts.length > 5
+            anchors.centerIn: parent
+            width: mark.width * .7
+            horizontalAlignment: Text.AlignHCenter
+            text: stacked ? counts.replace("/", "\n") : counts
+            Accessible.name: root.total ? "Готово в спринте " + root.done + " из " + root.total : "Sprint"
+            font.weight: Font.DemiBold
+            font.features: ({ "tnum": 1 })
+            font.pixelSize: (stacked ? 9 : 12) * root.s
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: Math.floor(8 * root.s)
+            elide: Text.ElideNone
+            Rectangle {
+                visible: parent.stacked
+                anchors.centerIn: parent
+                width: parent.paintedWidth
+                height: 1
+                color: root.muted
+            }
+        }
+    }
     component Action: Rectangle {
         id: action
         property string glyph: ""
@@ -585,9 +615,14 @@ Item {
         spacing: 10 * root.s
         Item {
             width: parent.width
-            height: 36 * root.s
+            height: 42 * root.s
+            SprintMark {
+                id: logo
+                height: parent.height
+            }
             Label {
-                anchors.left: parent.left
+                anchors.left: logo.right
+                anchors.leftMargin: 10 * root.s
                 anchors.right: actions.left
                 anchors.rightMargin: 4 * root.s
                 anchors.verticalCenter: parent.verticalCenter
@@ -677,25 +712,9 @@ Item {
             Label {
                 id: metric
                 anchors.verticalCenter: parent.verticalCenter
-                text: root.history ? "Входящие" : root.filtering ? "Показывать во вкладке" : root.tab === 2 ? "Работают · " + (root.service?.live || 0) : root.tab === 1 ? "Нужна реакция · " + (root.snapshot.attention || 0) : root.total ? root.done + " из " + root.total + " готово" : ""
+                text: root.history ? "Входящие" : root.filtering ? "Показывать во вкладке" : root.tab === 2 ? "Работают · " + (root.service?.live || 0) : root.tab === 1 ? "Нужна реакция · " + (root.snapshot.attention || 0) : ""
                 color: root.muted
                 font.pixelSize: 12 * root.s
-            }
-            Rectangle {
-                visible: root.tab === 0 && !root.subpage && root.total > 0
-                anchors.left: metric.right
-                anchors.leftMargin: 14 * root.s
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                height: 5 * root.s
-                radius: height / 2
-                color: Theme.hair
-                Rectangle {
-                    height: parent.height
-                    radius: parent.radius
-                    color: root.mint
-                    width: parent.width * root.done / Math.max(1, root.total)
-                }
             }
             Action {
                 anchors.right: parent.right

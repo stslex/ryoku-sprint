@@ -1,8 +1,38 @@
+import SwiftUI
 import XCTest
 
 @testable import Sprint
 
 final class MenuPlacementTests: XCTestCase {
+    func testIceAccentIsTheFirstSegmentOfTheRing() {
+        let rect = CGRect(x: 0, y: 0, width: 42, height: 42)
+        func check(_ progress: SprintProgress?, count: Int, filled: Int) {
+            let ring = SprintRing.shape(size: rect.width, progress: progress)
+            let ink = ring.path(in: rect)
+            let track = ring.track.path(in: rect)
+            func point(_ index: Double) -> CGPoint {
+                let angle = -Double.pi / 4 + 2 * Double.pi * index / Double(count)
+                return CGPoint(x: rect.midX + cos(angle) * 18, y: rect.midY + sin(angle) * 18)
+            }
+            for index in 0..<count {
+                let center = point(Double(index))
+                XCTAssertTrue(track.contains(center))
+                XCTAssertEqual(ink.contains(center), index < filled)
+                XCTAssertFalse(track.contains(point(Double(index) + 0.5)))
+            }
+            XCTAssertFalse(track.contains(CGPoint(x: rect.midX, y: rect.midY)))
+        }
+        check(nil, count: 8, filled: 1)
+        for total in [1, 2, 5, 8, 20] {
+            for done in 0...total {
+                check(
+                    SprintProgress(["sprintTotal": total, "sprintDone": done]),
+                    count: total, filled: done)
+            }
+        }
+        check(SprintProgress(["sprintTotal": 100, "sprintDone": 65]), count: 20, filled: 13)
+    }
+
     func testNativeMenuSettlesBeforeGivingTheButtonBack() {
         var previous = MenuPhase(progress: 1, desktop: true)
         XCTAssertEqual(previous.expansion, 1, accuracy: 0.0001)
@@ -21,6 +51,21 @@ final class MenuPlacementTests: XCTestCase {
         XCTAssertTrue(fadesAtRest)
         XCTAssertEqual(previous.opacity, 0)
         XCTAssertEqual(MenuPhase(progress: 0, desktop: false).opacity, 1)
+    }
+
+    @MainActor func testIssueMarkIsATemplateAndNotificationsKeepPriority() throws {
+        let issue = Metric(id: "barIssues", symbol: "checklist", label: "Issues", value: "2")
+        let mark = try XCTUnwrap(issue.barIcon())
+        XCTAssertTrue(mark.isTemplate)
+        XCTAssertEqual(mark.size.width, 16)
+        XCTAssertFalse(mark === issue.barIcon(override: "bell.fill"))
+        let strip = StatusStrip(metrics: [issue], style: "compact")
+        XCTAssertTrue(strip.centers.keys.contains("barIssues"))
+        XCTAssertEqual(
+            strip.title.size().width,
+            StatusStrip(
+                metrics: [issue], style: "compact", leadingSymbol: "bell.fill"
+            ).title.size().width)
     }
 
     @MainActor func testSharedElementsFollowVisibleBarOrder() throws {

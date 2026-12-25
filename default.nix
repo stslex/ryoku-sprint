@@ -30,6 +30,7 @@ pkgs.rustPlatform.buildRustPackage {
   ];
   postInstall = ''
         mkdir -p "$out/share/applications" "$out/share/ryoku"
+        install -Dm644 ${./assets/sprint.svg} "$out/share/icons/hicolor/scalable/apps/sprintctl.svg"
         cp -R ${./ryoku-sprint} "$out/share/ryoku/ryoku-sprint"
         cat > "$out/share/applications/sprintctl.desktop" <<EOF
     [Desktop Entry]
@@ -37,7 +38,7 @@ pkgs.rustPlatform.buildRustPackage {
     Name=Sprint
     Comment=Ryoku Sprint settings
     Exec=$out/bin/sprintctl setup
-    Icon=view-task
+    Icon=sprintctl
     Categories=Utility;ProjectManagement;
     Terminal=false
     EOF

@@ -17,18 +17,6 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .updates: (L("Обновления", "Updates"), "arrow.down.circle")
         }
     }
-    var tint: Color {
-        switch self {
-        case .overview, .tasks: .blue
-        case .bar: .indigo
-        case .appearance: .pink
-        case .pulls: .teal
-        case .agents: .purple
-        case .alerts: .red
-        case .connections: .orange
-        case .updates: .green
-        }
-    }
     var defaults: Object {
         switch self {
         case .overview: ["refreshMinutes": 3]
@@ -190,7 +178,6 @@ private struct PreferencesPages: View {
     @ObservedObject var route: SettingsRoute
     @ObservedObject var updates: Updates
     @Environment(\.ryokuMotion) private var motion
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     @State private var visited = Set<SectionID>()
     @State private var current: SectionID?
 
@@ -215,17 +202,7 @@ private struct PreferencesPages: View {
         .clipped()
         .background {
             Color(nsColor: .windowBackgroundColor)
-            if !opaque {
-                ZStack {
-                    LinearGradient(
-                        colors: [selection.tint.opacity(0.14), .clear], startPoint: .topLeading,
-                        endPoint: UnitPoint(x: 0.62, y: 0.58))
-                    RadialGradient(
-                        colors: [selection.tint.opacity(0.08), .clear], center: .bottomTrailing,
-                        startRadius: 0, endRadius: 340)
-                }
-                .animation(motion.emphasis, value: selection)
-            }
+            IceGlow()
         }
         .task(id: route.page) {
             let next = route.page
@@ -398,7 +375,7 @@ private struct PreferencesDetail: View {
             route.page = destination
         } label: {
             HStack {
-                PreferenceLabel(title: label, symbol: destination.info.1, color: destination.tint)
+                PreferenceLabel(title: label, symbol: destination.info.1, color: RyokuInk.accent)
                 Spacer()
                 DisclosureMark(expanded: false).foregroundStyle(RyokuInk.secondary)
             }

@@ -25,12 +25,14 @@ jobs:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Build Linux package and run Rust tests
         run: nix flake check --no-update-lock-file --print-build-logs
-      - name: Verify the packaged widget and CLI
+      - name: Verify the packaged widget, launcher and CLI
         run: |
           package=$(nix build --no-update-lock-file --no-link --print-out-paths .#sprintctl)
           test -x "$package/bin/sprintctl"
+          grep -Fxq 'Icon=sprintctl' "$package/share/applications/sprintctl.desktop"
+          cmp assets/sprint.svg "$package/share/icons/hicolor/scalable/apps/sprintctl.svg"
           plugin="$package/share/ryoku/ryoku-sprint"
-          for name in manifest.json content/Widget.qml content/Panel.qml service/Main.qml; do
+          for name in manifest.json content/Widget.qml content/Panel.qml content/SprintRing.qml service/Main.qml; do
             cmp "ryoku-sprint/$name" "$plugin/$name"
           done
           test "$(jq -r .version "$plugin/manifest.json")" = "$(nix eval --raw .#sprintctl.version)"

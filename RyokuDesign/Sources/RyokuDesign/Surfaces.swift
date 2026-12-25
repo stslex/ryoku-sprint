@@ -189,46 +189,97 @@ public struct ProgressRing<Content: View>: View {
 
     public var body: some View {
         ZStack {
-            let line = StrokeStyle(lineWidth: 3, lineCap: .round)
-            RingArc(fraction: 1, segments: segments).stroke(tint.opacity(0.16), style: line)
-            RingArc(fraction: fraction, segments: segments)
-                .stroke(
-                    AngularGradient(
-                        colors: [start, tint], center: .center, startAngle: .degrees(-90),
-                        endAngle: .degrees(-90 + 360 * fraction)), style: line
+            if let count = segments, count > 1 {
+                let gradient = AngularGradient(
+                    colors: [start, tint], center: .center, startAngle: .degrees(-90), endAngle: .degrees(270)
                 )
-                .animation(motion.emphasis, value: fraction)
+                let ring = RingSegments(
+                    fraction: fraction, count: count, firstCenter: .degrees(-90 + 180 / Double(count)),
+                    gap: .degrees(7), lineWidth: 3, cornerRadius: 0.8)
+                ring.track.fill(tint.opacity(0.16))
+                ring.fill(gradient).animation(motion.emphasis, value: fraction)
+            } else {
+                let gradient = AngularGradient(colors: [start, tint], center: .center)
+                Circle().strokeBorder(tint.opacity(0.16), lineWidth: 3)
+                Circle().inset(by: 1.5).trim(from: 0, to: fraction)
+                    .stroke(gradient, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(motion.emphasis, value: fraction)
+            }
             content
         }.aspectRatio(1, contentMode: .fit)
     }
 }
 
-private struct RingArc: Shape {
-    var fraction: Double
-    let segments: Int?
-    var animatableData: Double {
+/// An animatable fraction of a full ring. The end faces are radial and only
+/// their corners are rounded, so adjacent segments remain distinct at small sizes.
+public struct RingSegments: Shape {
+    public var fraction: Double
+    private let count: Int
+    private let firstCenter: Angle
+    private let gap: Angle
+    private let lineWidth: CGFloat
+    private let cornerRadius: CGFloat
+
+    public init(
+        fraction: Double, count: Int, firstCenter: Angle, gap: Angle,
+        lineWidth: CGFloat, cornerRadius: CGFloat
+    ) {
+        self.fraction = fraction
+        self.count = count
+        self.firstCenter = firstCenter
+        self.gap = gap
+        self.lineWidth = lineWidth
+        self.cornerRadius = cornerRadius
+    }
+
+    public var track: Self {
+        var copy = self
+        copy.fraction = 1
+        return copy
+    }
+
+    public var animatableData: Double {
         get { fraction }
         set { fraction = newValue }
     }
 
-    func path(in rect: CGRect) -> Path {
-        let radius = max(0, min(rect.width, rect.height) / 2 - 1.5)
+    public func path(in rect: CGRect) -> Path {
+        let outer = min(rect.width, rect.height) / 2
+        let inner = outer - lineWidth
+        guard count > 0, fraction.isFinite, fraction > 0, inner > 0, lineWidth > 0 else { return Path() }
         let center = CGPoint(x: rect.midX, y: rect.midY)
-        guard radius > 0, fraction > 0 else { return Path() }
-        // Keep the gaps legible even for sprints with hundreds of tasks.
-        let count = max(1, min(segments ?? 1, Int(2 * .pi * radius / 5.5)))
-        let step = 360 / Double(count)
-        let gap = count > 1 ? min(step * 0.8, 6.25 * 180 / (.pi * radius)) : 0
+        func point(_ radius: CGFloat, _ angle: Double) -> CGPoint {
+            CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+        }
+        // Bound path complexity when the requested steps are smaller than a point.
+        let count = min(self.count, max(1, Int(2 * Double.pi * inner)))
+        let step = 2 * Double.pi / Double(count)
+        let span = step - min(step * 0.32, max(0, gap.radians))
+        let filled = min(1, fraction) * Double(count)
         var path = Path()
         for index in 0..<count {
-            let fill = min(1, fraction * Double(count) - Double(index))
-            if fill <= 0 { break }
-            let start = -90 + Double(index) * step + gap / 2
-            let radians = start * .pi / 180
-            path.move(to: CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians)))
+            let length = span * min(1, filled - Double(index))
+            if length < 1e-8 { break }
+            let start = firstCenter.radians + Double(index) * step - span / 2
+            let end = start + length
+            // A partial segment can be narrower than the normal corner radius.
+            let r = min(max(0, cornerRadius), lineWidth / 2, inner * length * 0.45)
+            let a = r / outer
+            let b = r / inner
+            path.move(to: point(outer - r, start))
+            path.addQuadCurve(to: point(outer, start + a), control: point(outer, start))
             path.addArc(
-                center: center, radius: radius, startAngle: .degrees(start),
-                endAngle: .degrees(start + fill * (step - gap)), clockwise: false)
+                center: center, radius: outer,
+                startAngle: .radians(start + a), endAngle: .radians(end - a), clockwise: false)
+            path.addQuadCurve(to: point(outer - r, end), control: point(outer, end))
+            path.addLine(to: point(inner + r, end))
+            path.addQuadCurve(to: point(inner, end - b), control: point(inner, end))
+            path.addArc(
+                center: center, radius: inner,
+                startAngle: .radians(end - b), endAngle: .radians(start + b), clockwise: true)
+            path.addQuadCurve(to: point(inner + r, start), control: point(inner, start))
+            path.closeSubpath()
         }
         return path
     }

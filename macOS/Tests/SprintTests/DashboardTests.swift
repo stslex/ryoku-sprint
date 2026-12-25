@@ -3,6 +3,28 @@ import XCTest
 @testable import Sprint
 
 final class DashboardTests: XCTestCase {
+    func testProgressUsesTheEntireSprintEvenWhenOnlyOneRowIsVisible() throws {
+        let board = Dashboard([
+            "sprintTotal": 5, "sprintDone": 3,
+            "jira": ["rows": [["id": "TASK-3322"]], "names": ["Sprint 42"]],
+            "options": ["showDone": false],
+        ])
+        XCTAssertEqual(board.tasks.count, 1)
+        XCTAssertEqual(board.sprintName, "Sprint 42")
+        let progress = try XCTUnwrap(board.progress)
+        XCTAssertEqual(progress.counts, "3/5")
+        XCTAssertEqual(progress.fraction, 0.6)
+    }
+
+    func testProgressHandlesMissingAndInconsistentTotals() {
+        XCTAssertNil(Dashboard().progress)
+        XCTAssertNil(Dashboard(["sprintTotal": 0, "sprintDone": 2]).progress)
+        XCTAssertNil(Dashboard(["sprintTotal": -1]).progress)
+        XCTAssertEqual(Dashboard(["sprintTotal": 5, "sprintDone": -1]).progress?.counts, "0/5")
+        XCTAssertEqual(Dashboard(["sprintTotal": 5, "sprintDone": 8]).progress?.counts, "5/5")
+        XCTAssertEqual(Dashboard(["sprintTotal": 241, "sprintDone": 102]).progress?.counts, "102/241")
+    }
+
     @MainActor func testSingleSnapshotBeforeEOF() async throws {
         let engine = Engine()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -25,7 +47,8 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(closed)
     }
     let task: Object = [
-        "url": "https://example.invalid/browse/TASK-3322", "id": "TASK-3322", "title": "Поиск", "group": "blocked",
+        "url": "https://example.invalid/browse/TASK-3322", "id": "TASK-3322", "title": "Поиск",
+        "group": "blocked",
         "prs": [0, 5], "workers": [0], "urgent": true,
     ]
     let pr: Object = [

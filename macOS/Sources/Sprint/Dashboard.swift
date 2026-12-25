@@ -69,7 +69,36 @@ struct RowGroup: Identifiable {
                 && !items.contains { $0.flag("live") })
     }
 }
+/// Counts come from the grouped sprint, before visibility filters or attention ranking.
+struct SprintProgress: Equatable {
+    let done: Int
+    let total: Int
+
+    init?(_ data: Object) {
+        total = data.int("sprintTotal")
+        guard total > 0 else { return nil }
+        done = min(total, max(0, data.int("sprintDone")))
+    }
+
+    var fraction: Double { Double(done) / Double(total) }
+    var counts: String { "\(done)/\(total)" }
+    var description: String {
+        L("Выполнено \(done) из \(total)", "Completed \(done) of \(total)")
+    }
+}
+
 struct Dashboard {
+    var progress: SprintProgress? { SprintProgress(data) }
+    var sprintName: String { data.obj("jira").strings("names").joined(separator: ", ") }
+    var progressHelp: String {
+        guard let progress else { return "Sprint" }
+        return [
+            progress.description,
+            L(
+                "Весь спринт до фильтров. В списке задач — \(tasks.count)",
+                "Entire sprint before filters. Issues shown: \(tasks.count)"),
+        ].compactJoined
+    }
     let data: Object
     let options: Object
     let tasks, pulls, agents: [Object]

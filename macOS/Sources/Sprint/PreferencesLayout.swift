@@ -44,16 +44,7 @@ struct PreferencesSidebar: View {
                     page = item
                 } label: {
                     HStack(spacing: 9) {
-                        let tile = RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        Image(systemName: item.info.1)
-                            .font(.system(size: 13, weight: .semibold))
-                            .symbolEffect(.bounce, options: .nonRepeating, value: selected)
-                            .symbolEffectsRemoved(!selected || !motion.enabled)
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 24)
-                            .background(item.tint.gradient, in: tile)
-                            .overlay(tile.strokeBorder(.white.opacity(0.24), lineWidth: 0.75))
-                            .shadow(color: item.tint.opacity(selected ? 0.22 : 0), radius: 3, y: 1)
+                        SectionGlyph(section: item, size: 24, selected: selected)
                             .scaleEffect(motion.enabled && hot ? 1.07 : 1)
                             .accessibilityHidden(true)
                         Text(item.info.0).font(.system(size: 13, weight: selected ? .semibold : .regular))
@@ -64,10 +55,10 @@ struct PreferencesSidebar: View {
                     .background {
                         let shape = RyokuMetrics.rowShape
                         if selected {
-                            RyokuGlass(in: shape, tint: item.tint.opacity(0.14))
+                            RyokuGlass(in: shape, tint: RyokuInk.accent.opacity(0.14))
                                 .overlay(
                                     shape.strokeBorder(
-                                        item.tint.opacity(contrast == .increased ? 0.85 : 0.25),
+                                        RyokuInk.accent.opacity(contrast == .increased ? 0.85 : 0.25),
                                         lineWidth: contrast == .increased ? 1.5 : 0.8)
                                 )
                                 .matchedGeometryEffect(id: "selection", in: selection)
@@ -149,7 +140,7 @@ struct PreferencesHeader: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            StatusGlyph(section.info.1, tint: section.tint, size: 44).accessibilityHidden(true)
+            SectionGlyph(section: section, size: 44, selected: true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(section.info.0).font(RyokuType.title).accessibilityAddTraits(.isHeader)
                 if !subtitle.isEmpty {

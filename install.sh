@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ryoku plugin validate ./ryoku-sprint
 
-lib=${XDG_DATA_HOME:-"$HOME/.local/share"}/sprintctl
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+lib=$data/sprintctl
 bin=$HOME/.local/bin
 # With Home Manager, only refresh the user-owned Ryoku widget. Use the
 # active generation's QML so that its protocol matches the running CLI.
@@ -22,11 +23,14 @@ else
     fi
     # The out-link retains the GTK closure across Nix GC.
     nix --extra-experimental-features 'nix-command flakes' build .#sprintctl --out-link "$lib/current" "$@"
-    apps=${XDG_DATA_HOME:-"$HOME/.local/share"}/applications
-    mkdir -p "$apps"
-    if [[ ! -e "$apps/sprintctl.desktop" && ! -L "$apps/sprintctl.desktop" ]]; then
-        ln -s "$lib/current/share/applications/sprintctl.desktop" "$apps/sprintctl.desktop"
-    fi
+    # Both links follow the active generation. Keep user-owned overrides intact.
+    for entry in applications/sprintctl.desktop icons/hicolor/scalable/apps/sprintctl.svg; do
+        link="$data/$entry"
+        if [[ ! -e "$link" && ! -L "$link" ]]; then
+            mkdir -p "${link%/*}"
+            ln -s "$package/share/$entry" "$link"
+        fi
+    done
     ln -sfn "$lib/current/bin/sprintctl" "$bin/sprintctl"
 fi
 ryoku plugin validate "$package/share/ryoku/ryoku-sprint"

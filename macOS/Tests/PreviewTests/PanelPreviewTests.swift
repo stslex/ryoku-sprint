@@ -341,6 +341,13 @@ final class PanelPreviewTests: XCTestCase {
             try await capture("preview", MockPanel(store: store, updates: updates), width: 504, height: 690)
             try await capture("tasks", panel)
             try await capture("narrow", panel, width: 320, height: 280)
+            let advanced = MockBoard()
+            advanced.finishRefresh()
+            advanced.finishRefresh()
+            store.dashboard = Dashboard(advanced.snapshot())
+            XCTAssertEqual(store.dashboard.progress?.counts, "3/5")
+            try await capture("progress", panel, height: 384)
+            store.dashboard = Dashboard(board.snapshot())
             store.toggle(store.dashboard.tasks[0].key)
             try await capture("expanded", panel)
             store.tab = 1

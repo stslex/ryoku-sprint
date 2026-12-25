@@ -118,7 +118,7 @@ Item {
             id: notification
             required property var eventData
             required property int sourceGeneration
-            command: ["notify-send", "--app-name=Sprint", "--action=open=Открыть", "--expire-time=15000", "--", "Sprint",
+            command: ["notify-send", "--app-name=Sprint", "--icon=sprintctl", "--action=open=Открыть", "--expire-time=15000", "--", "Sprint",
                 eventData.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")]
             stdout: SplitParser {
                 onRead: line => {

@@ -1,5 +1,6 @@
 import io
 import json
+import plistlib
 import tempfile
 from pathlib import Path
 import publish
@@ -49,6 +50,61 @@ class PrivacyTests(unittest.TestCase):
             archive.writestr("Sprint.app/Contents/Resources/debug.log","unexpected")
         with self.assertRaisesRegex(privacy.Blocked,"inventory"):
             privacy.archive_check(data.getvalue(),"1.0.0",[],False)
+
+    def test_archive_requires_exact_icon_resources(self):
+        root = Path(__file__).resolve().parents[2]
+        resources = {name: (root / "macOS" / name).read_bytes()
+                     for name in ("Resources/Sprint.icns", "Resources/Assets.car")}
+        license_data = (root / "LICENSE").read_bytes()
+        icon = resources["Resources/Sprint.icns"]
+        self.assertEqual(icon[:4], b"icns")
+        self.assertEqual(int.from_bytes(icon[4:8], "big"), len(icon))
+        self.assertTrue(resources["Resources/Assets.car"].startswith(b"BOMStore"))
+
+        def bundle(assets=resources, icon_file="Sprint.icns", icon_name="Sprint", executable=None):
+            info = dict(CFBundleName="Sprint", CFBundleDisplayName="Sprint",
+                        CFBundleDevelopmentRegion="ru", CFBundleLocalizations=["ru", "en"],
+                        CFBundleExecutable="Sprint", CFBundleIdentifier="io.github.stslex.RyokuSprint",
+                        CFBundlePackageType="APPL", CFBundleShortVersionString="1.0.0", CFBundleVersion="1.0.0",
+                        LSMinimumSystemVersion="26.0", LSUIElement=True, NSHighResolutionCapable=True,
+                        NSAppleEventsUsageDescription="Sprint открывает Terminal для выбранной вами сессии.",
+                        SprintUpdateKey="")
+            if icon_file is not None:
+                info["CFBundleIconFile"] = icon_file
+            if icon_name is not None:
+                info["CFBundleIconName"] = icon_name
+            entries = [(privacy.ROOT + name, 0o100755, b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01")
+                       for name in privacy.BIN]
+            entries.extend([(privacy.ROOT + "Info.plist", 0o100644, plistlib.dumps(info)),
+                            (privacy.ROOT + "_CodeSignature/CodeResources", 0o100644, b"fixture"),
+                            (privacy.ROOT + "Resources/LICENSE", 0o100644, license_data)])
+            for name, content in assets.items():
+                entries.append((privacy.ROOT + name, 0o100755 if name == executable else 0o100644, content))
+            return privacy.canonical_zip(entries)
+
+        def reject(reason, **changes):
+            with self.assertRaisesRegex(privacy.Blocked, reason):
+                privacy.archive_check(bundle(**changes), "1.0.0", [], False)
+
+        raw = bundle()
+        self.assertEqual(privacy.archive_check(raw, "1.0.0", [], False), privacy.digest(raw))
+        reject("inventory", assets={}, icon_name=None, icon_file=None)
+        reject("inventory", assets={**resources, "Resources/Other.icns": icon})
+        for changes in (dict(icon_file=None), dict(icon_file="Sprint"), dict(icon_file="Resources/Sprint.icns"),
+                        dict(icon_name=None), dict(icon_name="Sprint.icns"), dict(icon_name="Other")):
+            with self.subTest(**changes):
+                reject("application metadata", **changes)
+        for name, content in resources.items():
+            with self.subTest(resource=name):
+                reject("inventory", assets={k: v for k, v in resources.items() if k != name})
+                reject(": metadata", executable=name)
+                marker = b"synthetic private marker"
+                modified = {**resources, name: content + marker}
+                reject(": icon hash", assets=modified)
+                # A pinned digest must not exempt either resource from the private deny list.
+                with patch.dict(privacy.ICON_HASHES, {name: privacy.digest(modified[name])}):
+                    with self.assertRaisesRegex(privacy.Blocked, name + ": private term"):
+                        privacy.archive_check(bundle(assets=modified), "1.0.0", [marker], False)
 
     def test_fixed_notes(self):
         with self.assertRaises(privacy.Blocked):

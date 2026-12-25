@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/sprint.svg">
+  <img align="right" src="assets/sprint-light.svg" width="104" alt="">
+</picture>
+
 # Sprint
 
 [![Sprint macOS](https://github.com/stslex/ryoku-sprint/actions/workflows/macos.yml/badge.svg)](https://github.com/stslex/ryoku-sprint/actions/workflows/macos.yml)
@@ -35,10 +40,10 @@ On macOS, hover over the island to see quota, active sessions and unread events.
 </details>
 
 <details>
-<summary>Watch a settings walkthrough · 9 seconds</summary>
+<summary>Watch a settings walkthrough · 10 seconds</summary>
 
 <p align="center">
-  <img src="docs/media/settings.webp" width="800" alt="Switching to Island, choosing a fixed approval target and opening an agent's activity preview">
+  <img src="docs/media/settings.webp" width="800" alt="Updating the sprint ring, switching to Island, choosing a fixed approval target and opening an agent's activity preview">
 </p>
 
 </details>
@@ -84,7 +89,7 @@ Sprint uses stdio to call `getStatus` and `getBuild`. On macOS, it also requests
 Install Nix with nixpkgs, jq and a working Secret Service. Use a `topbarGlyph` host such as QS Bar or an Orpheus build with Sprint support. Configure placement under **Orpheus → Layout**. The panel command is `ryoku-shell ipc call orpheus sprint`.
 
 <details>
-<summary>View the Ryoku settings window on Linux</summary>
+<summary>View Linux settings from the previous release, before the icon update</summary>
 
 ![Sprint settings in Ryoku with the dark theme](docs/settings.png)
 
@@ -119,11 +124,18 @@ Run `nix flake update ryoku-sprint` to update only this input. Check the build a
 
 ### Installed files and removal
 
-The installer runs `nix build .#sprintctl`. To verify without installing, run `nix flake check`. To open settings, run `nix run . -- setup`. The flake exposes `default` and `sprintctl` packages, `devShells.default` and `homeManagerModules.default`. The module installs the CLI and launcher. After activation, running `./install.sh` preserves Home Manager's links and updates Ryoku's copy of the widget from `share/ryoku/ryoku-sprint`.
+The installer runs `nix build .#sprintctl`. To verify without installing, run `nix flake check`. To open settings, run `nix run . -- setup`. The flake exposes `default` and `sprintctl` packages, `devShells.default` and `homeManagerModules.default`. The module installs the CLI, desktop launcher and Sprint icon. After activation, running `./install.sh` preserves Home Manager's links and updates Ryoku's copy of the widget from `share/ryoku/ryoku-sprint`.
 
 A standalone build uses `Cargo.lock`, GTK 3 and WebKitGTK 4.1. The link at `~/.local/bin/sprintctl` points to a build retained by `$XDG_DATA_HOME/sprintctl/current`. Ryoku installs the interface, manifest, preview and documentation with `ryoku plugin add`. Bump the manifest version for plugin changes. When migrating from 0.1, remove the old `~/.cache/ryoku/plugins/ryoku-sprint/snapshot.json`.
 
-To remove the plugin, first use **Forget connections** if desired, then run `ryoku plugin remove ryoku-sprint`. Other clients can continue to use the CLI. To remove the standalone installation as well, remove its CLI symlink, `sprintctl.desktop` launcher and current build link.
+For a standalone installation, rerun `./install.sh` to update the plugin, launcher and icon. The launcher and GTK window use the `sprintctl` icon in the hicolor theme. Existing custom launcher and icon files are preserved.
+
+To remove the plugin, first use **Forget connections** if desired, then run `ryoku plugin remove ryoku-sprint`. Other clients can continue to use the CLI. To remove the standalone installation as well, remove only the links created by the installer. Data paths below are relative to `$XDG_DATA_HOME`, which defaults to `~/.local/share`.
+
+- `~/.local/bin/sprintctl`
+- `applications/sprintctl.desktop`
+- `icons/hicolor/scalable/apps/sprintctl.svg`
+- `sprintctl/current`
 
 ## How Sprint collects data
 
@@ -133,6 +145,8 @@ To remove the plugin, first use **Forget connections** if desired, then run `ryo
 
 <a id="controls"></a>
 ## Controls and settings
+
+The Sprint icon in the panel header doubles as a progress indicator. [Watch the ring fill](docs/media/progress.webp) as two issues move to **Done**. At `3/5`, three of the five segments are blue. Hiding completed work changes the **Issues** tab count and leaves the ring at `3/5`. Without an active sprint, the header shows the eight-segment logo.
 
 | Action | Result |
 | --- | --- |
@@ -263,6 +277,10 @@ macOS/Scripts/preview.command
 ```
 
 See [preview scenarios](docs/MACOS.md#preview), [recording the guide](docs/MACOS.md#record-the-guide) and [production builds and tests](docs/MACOS.md#build-and-run). The reusable controls, colors and motion live in [RyokuDesign](RyokuDesign/README.md), a Swift package with its own gallery. CI excludes the preview targets.
+
+### App icon
+
+The Ice icon has [graphite](assets/sprint.svg) and [light](assets/sprint-light.svg) variants. Linux installs the graphite SVG as `sprintctl`. macOS includes both appearances in the app icon catalog. After changing either SVG, [regenerate and verify the macOS resources](docs/MACOS.md#app-icon).
 
 ### Linux
 

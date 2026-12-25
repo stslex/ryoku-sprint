@@ -13,7 +13,7 @@
     "panel": "content/Panel.qml"
   },
   "panel": {"width": 432},
-  "files": ["assets/preview-widget.png"],
+  "files": ["assets/preview-widget.png", "content/SprintRing.qml"],
   "capabilities": {"densities": ["glyph","full"], "network": []},
   "defaults": {
     "host": "topbarGlyph",

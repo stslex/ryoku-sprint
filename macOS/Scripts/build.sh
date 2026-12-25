@@ -29,6 +29,7 @@ app="$stage/Sprint.app"
 bin="$app/Contents/MacOS"
 mkdir -p "$bin" "$app/Contents/Resources"
 install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
+install -m 644 macOS/Resources/Sprint.icns macOS/Resources/Assets.car "$app/Contents/Resources/"
 install -m 755 target/release/sprintctl "$bin/"
 for name in Sprint SprintInstaller; do
     install -m 755 "macOS/.build/release/$name" "$bin/"
@@ -45,6 +46,7 @@ if key and len(base64.b64decode(key, validate=True)) != 32:
     raise ValueError("Invalid public key")
 with open(app + "/Contents/Info.plist", "wb") as file:
     plistlib.dump(dict(CFBundleName="Sprint",CFBundleDisplayName="Sprint",
+        CFBundleIconName="Sprint", CFBundleIconFile="Sprint.icns",
         CFBundleDevelopmentRegion="ru", CFBundleLocalizations=["ru","en"], CFBundleExecutable="Sprint",
         CFBundleIdentifier="io.github.stslex.RyokuSprint", CFBundlePackageType="APPL",
         CFBundleShortVersionString=version,CFBundleVersion=version,

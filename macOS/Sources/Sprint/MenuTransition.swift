@@ -1,6 +1,42 @@
 import RyokuDesign
 import SwiftUI
 
+// The menu bar, its miniature and the shared transition all use the same monochrome mark.
+extension Metric {
+    private static let template: NSImage = {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let rect = CGRect(x: 1, y: 1, width: 14, height: 14)
+            let ring = SprintRing.shape(size: rect.width)
+            context.setFillColor(NSColor.black.withAlphaComponent(0.7).cgColor)
+            context.addPath(ring.track.path(in: rect).cgPath)
+            context.fillPath()
+            context.setFillColor(NSColor.black.cgColor)
+            context.addPath(ring.path(in: rect).cgPath)
+            context.fillPath()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
+    private var usesMark: Bool { id == "app" || id == "barIssues" }
+
+    func barIcon(override: String? = nil) -> NSImage? {
+        if override == nil && usesMark { return Self.template }
+        return NSImage(systemSymbolName: override ?? symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+    }
+
+    @ViewBuilder func barGlyph(override: String? = nil, size: CGFloat = 13) -> some View {
+        if override == nil && usesMark {
+            Image(nsImage: Self.template).resizable().frame(width: size + 2, height: size + 2)
+        } else {
+            Image(systemName: override ?? symbol).font(.system(size: size, weight: .medium))
+        }
+    }
+}
+
 /// Positions relative to the center of the actual status button, including
 /// optional labels, the preview prefix and any hidden or reordered metrics.
 struct StatusStrip {
@@ -34,10 +70,8 @@ struct StatusStrip {
             #endif
             for (index, metric) in metrics.enumerated() {
                 if index > 0 { append("  ") }
-                let symbol = (index == 0 ? leadingSymbol : nil) ?? metric.symbol
                 let attachment = NSTextAttachment()
-                let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: metric.label)
-                attachment.image = icon?.withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+                attachment.image = metric.barIcon(override: index == 0 ? leadingSymbol : nil)
                 attachment.bounds = CGRect(x: 0, y: -3, width: 16, height: 16)
                 let iconX = result.size().width + attachment.bounds.width / 2
                 result.append(NSAttributedString(attachment: attachment))
@@ -112,9 +146,7 @@ struct MenuTransition: View {
                 // Keep fading pairs together so a moving icon never crosses its own value.
                 let iconTarget = symbol ?? count.map { CGPoint(x: $0.x - 16, y: $0.y) }
                 let countTarget = count ?? symbol.map { CGPoint(x: $0.x + 16, y: $0.y) }
-                let name = index == 0 ? strip?.leadingSymbol ?? metric.symbol : metric.symbol
-                Image(systemName: name)
-                    .font(.system(size: 13, weight: .medium))
+                metric.barGlyph(override: index == 0 ? strip?.leadingSymbol : nil)
                     .position(point(from: offset.map { center + $0.symbol } ?? x - 6, to: iconTarget, t: t))
                     .opacity(symbol == nil ? max(0, 1 - t * 2) : 1)
                 Text(metric.value)
