@@ -1,20 +1,179 @@
 # Sprint for macOS
 
-Sprint runs in the menu bar on Apple Silicon with macOS 26 or later. Click the indicator to open the panel or follow the current notification. Right-click to toggle the panel at any time. Switching apps dismisses the panel. The gear opens a separate settings window. Counters and polling continue while Sprint is running. A full-size window with detailed views is planned for a later version.
+Sprint puts your Jira issues, pull requests, builds and local agent sessions in one panel on **Apple Silicon with macOS 26 or later**. You can use the agent list without connecting any services.
+
+[Install Sprint](#install) · [Choose an indicator](#indicator) · [Use the panel](#reading-and-editing-the-panel) · [Try sample data](#preview) · [Build from source](#build-and-run) · [Publish releases](#configure-publishing)
 
 <a id="install"></a>
 ## Install a release
 
-1. Open [GitHub Releases](https://github.com/stslex/ryoku-sprint/releases) and choose a stable release tagged `macos-v…`. Select the file named `Sprint-<version>-arm64.zip`. GitHub's automatic source archives contain the project code.
-2. Before opening the first download, compare the SHA-256 digest with a trusted copy obtained independently. Run `shasum -a 256` on the ZIP. Sprint uses ad hoc signatures and has no Apple notarization.
-3. Extract Sprint.app into an empty location, then move it to a writable application directory such as `~/Applications`. If macOS blocks launch, verify the download before considering an exception for Sprint in Privacy & Security. Leave system protections enabled.
-4. Launch Sprint and find its menu bar indicator. In Settings → Updates you can check for updates manually or turn automatic checks off. Downloading and restarting require confirmation.
+1. Open [GitHub Releases](https://github.com/stslex/ryoku-sprint/releases). Choose a stable release tagged `macos-v…` and download **`Sprint-<version>-arm64.zip`** from its assets. The automatic source archives contain the code.
+2. Before opening the ZIP, run `shasum -a 256` followed by its path. Compare the result with a trusted digest obtained independently. **Sprint is ad hoc signed and has no Apple notarization.** The app's update verifier runs only after installation.
+3. Extract the ZIP into an empty folder. Move `Sprint.app` to a writable location such as `~/Applications` so the updater can put a backup beside it. If macOS blocks launch, verify the download before considering an exception for Sprint in **Privacy & Security**. Leave system protections enabled.
+4. Open `Sprint.app` in Finder. Look for counters in the menu bar. Sprint runs without a Dock icon. Click the counters, then the gear to open **Settings** in a separate window.
+
+Click outside the panel or switch apps to dismiss it. Sprint keeps refreshing in the background. To stop it, choose **Quit Sprint** in the panel footer.
+
+### Connect a service
+
+In **Settings → Connections**, click **Connect…** beside Jira, Bitbucket or Jenkins.
+
+- **Import from MCP** — Click **Search MCP**. If a record lacks an address, enter the HTTPS base URL including the service path before selecting it. Check **Destination**, choose **Test and save** and confirm. A local Jenkins MCP command needs separate consent through **Start and test**.
+- **Enter manually** — Enter the HTTPS server address and API token. Jira and Bitbucket use Basic authentication with a username and Bearer authentication without one. Jenkins requires a username. Click **Test and save**.
+
+Sprint verifies the new connection before replacing the previous one. **Test all** checks saved connections. If Keychain is locked, unlock it and click **Refresh** in Connections. See [MCP discovery](../README.md#mcp-discovery) for supported clients and configuration fields.
+
+### Update Sprint
+
+Open **Settings → Updates** and click **Check for updates**. By default Sprint checks GitHub at launch and every six hours. Turn off **Check automatically every 6 hours** for manual checks only.
+
+When an update is available, close any connection editor, click **Install** for the displayed version and confirm **Install and restart**. Sprint downloads the ZIP only after confirmation.
+
+If interrupted, leave the hidden `.sprint-update-…` directory beside the app and reopen Sprint. That directory may contain the backup. See [how rollback works](#release-and-update-behavior).
+
+<a id="indicator"></a>
+## Indicator and language
+
+In **Settings → Overview** (**Настройки → Обзор**), choose where to open Sprint.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/overview-dark.webp">
+  <img src="media/overview-light.webp" width="800" alt="Sprint Overview with side-by-side previews of Menu bar and Island and a language selector">
+</picture>
+
+*Overview shows both indicators with the current counters. The screenshots in this guide use fictional data.*
+
+**Menu bar** is the default. Left-click the counters to open the panel. While a notification is active, left-click follows it instead. Right-click always toggles the panel. In **Settings → Menu bar**, choose **Compact**, **With labels** or **Attention only**. Drag the counter grips to reorder them. **What to count** changes the meaning of each counter. Sprint drops labels if the strip gets too wide.
+
+**Island** puts a black strip at the top center of the primary display. On displays with a camera cutout, the counters sit on either side of the camera. Hover for details, click to open the panel and click outside to return. The island overlays the menu bar. If it covers other controls, choose fewer counters.
+
+<details>
+<summary>Watch the island show details, open the panel and return</summary>
+
+<img src="media/island.webp" width="520" alt="Hovering over the island reveals details. Clicking expands the panel, which closes back into the island.">
+
+</details>
+
+Select **Island** to reveal **On the island** in Overview. Keep at least one counter selected. These choices apply to both island sizes and are independent of **Settings → Menu bar**.
+
+| Counter | What it shows |
+| --- | --- |
+| Quota | The lowest remaining percentage across enabled quota windows. A dash means tracking is off or no current value is available. |
+| Sessions | Live top-level sessions, including those waiting for input. Hovering can reveal the session title. |
+| Notifications | Unread history events and active indicator notifications. Each event counts once. |
+| Issues | Remaining issues after grouping and filtering. |
+| Pull requests | Open pull requests after filtering drafts. |
+| To review | Work that needs attention. A failed build and a waiting agent linked to the same visible issue count once. |
+
+**Language** defaults to **System**. Sprint uses the first supported language in the macOS preference list and falls back to English. Choose **Русский** or **English** to switch immediately. Issue titles, project names and other service content keep their original wording.
+
+## Reading and editing the panel
+
+| To do this | Use this control |
+| --- | --- |
+| Inspect an issue, PR or session | Click a row with a chevron. With the list focused, use ↑ or ↓ and press Return or Space. Right-click an expandable row for actions. |
+| Move between tabs | Click a tab or press ← or →. Each tab keeps its scroll position and expanded row. |
+| Hide a group temporarily | Click its heading. Click again to reopen it. |
+| Filter or reorder sections | Click the sliders (**Edit menu**). Toggle rows, drag a grip, or focus a grip and press ↑ or ↓. Switch tabs to continue editing. Click **Done** to finish. |
+| Reset the panel editor | The circular arrow in the header resets the current tab's filters and section order. The priority setting is shared by Issues and PR. |
+| Refresh now | Click **Refresh** in the footer. The regular service interval is **Overview → Refresh interval**, from 1 to 30 minutes. |
+| Review finished sessions and events | Click the bell. **Archive · N** archives ready sessions locally. **Undo** appears briefly in the footer. **Clear history** leaves sessions and build status intact. |
+
+**Why the counts can differ.** The progress ring and **Done** cover all your assigned issues in open sprints after subtask grouping. The ring combines segments when individual marks would be too small. The **Issues** badge reflects visibility filters. A gray pause icon means an issue is on hold. A linked build failure takes precedence.
+
+**PR** shows approvals against the configured target. Expand a row to distinguish open review tasks from comments. Bitbucket's API data here provides no count of unresolved discussions. **Agents** can still link to a Jira issue hidden by the Issues filter.
+
+## Settings previews
+
+Changes apply immediately. Where available, **Reset section** restores the current page's defaults. Click **Undo reset** to bring back its previous values.
+
+**Appearance** previews the current panel data. Try **Standard** and **Compact**, switch preview tabs or drag the grips under **Tab order**. Selecting a preview tab leaves the main panel on its own tab. Turn off **Interface animations** to reduce movement. Sprint also respects the macOS Reduce Motion setting.
+
+The **Preview** rows on the following pages use fictional data. Changing a setting affects Sprint, but interacting with the example makes no service request and sends no notification.
+
+| Page | Try this |
+| --- | --- |
+| Issues | Compare **Under parent**, **Merge into parent** and **Separate**. Toggle a status to see which rows remain. |
+| Pull requests | Switch from **All reviewers** to **Fixed target** and adjust **Required approvals**. Turn on **Show drafts** to add a draft. |
+| Agents | Toggle **Track agents**. Expand **Statuses**, **Sources** or **Details** to control which sessions and fields appear. Turn off **Names** to hide session titles, including on island hover. |
+| Notifications | Change a delivery checkbox to preview that event. Set delivery to the current indicator, **System** and **History** independently. Duration applies only to the indicator. |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="media/agents-dark.webp">
+  <img src="media/agents-light.webp" width="800" alt="Agents settings with a session preview, remaining quota options and session filters">
+</picture>
+
+*In Agents, enable Codex or Antigravity under Remaining quota to see usage in the panel and on the island.*
+
+<details>
+<summary>Watch indicator selection, approval targets and agent activity</summary>
+
+<img src="media/settings.webp" width="800" alt="Selecting Island, setting a fixed approval target and opening the activity details for TASK-3352">
+
+</details>
+
+## Data and controls
+
+- **Connections.** Keychain stores the profile under `sprintctl / connections-v1`. A new ad hoc build may prompt for access again. **Forget all** removes saved connections and legacy site profiles. Revoke tokens at the service itself. For Jenkins MCP, Sprint checks a job URL from `getJobs` before querying builds. If verification fails, the Bitbucket status remains available.
+- **Local settings.** Engine options, tab selection and session marks live in `~/Library/Application Support/sprintctl/ui.json`. Language, indicator mode, island counters and automatic update checks use the app's macOS preferences.
+- **Agents.** Tracking is on by default. Sprint reads local session indexes when the panel opens and about every 30 seconds. A running client alone cannot establish that a session is active. Activity fields depend on the client and your visibility settings. Sprint checks enabled quotas about every five minutes. The clients may contact their providers.
+- **Opening sessions.** Sprint adds common Homebrew and user CLI directories to the engine's `PATH`. Terminal runs CLI resume commands on request. macOS may ask permission to automate Terminal. Codex and OpenCode links require their desktop clients. Sprint looks for the Agent Routes CLI in its installed application or on `PATH`. See [session sources](../README.md#session-sources).
+- **Notifications.** Desktop delivery is off by default. Enabling **System** can expose titles and statuses in Notification Center. Sprint keeps up to 40 history events in memory. Viewing history acknowledges matching temporary notifications. Indicator-only notifications expire on their own.
+
+Sprint reads SQLite indexes in read-only mode. On an inactive database in WAL mode with no log, journal or shared memory files, it may retry a query and accept the result only if the database stayed unchanged. See [controls and settings](../README.md#controls) for features shared with Linux.
+
+<a id="preview"></a>
+## Local UI preview
+
+Use **Sprint Preview** to explore the interface without accounts. From a checkout on a Mac with Xcode 26 or later, double-click [preview.command](../macOS/Scripts/preview.command) or run this command from the repository root.
+
+```sh
+macOS/Scripts/preview.command
+```
+
+The script builds and opens `macOS/dist/Sprint Preview.app`. Quit an earlier preview before rebuilding. Pass `--build-only` to skip launch. With the preview closed, `open "macOS/dist/Sprint Preview.app" --args --agents` opens Agents settings directly. Use `--overview` for Overview.
+
+The pinned window shares state with the **Demo** menu bar item. Use the play button to replay the opening animation or click the actual indicator to try desktop materials, dismissal and focus. The sun or moon switches themes. The arrows switch between 456 × 594 and 320 × 280 pt. The circular arrow resets the sample scene.
+
+1. **Workday** starts with one completed issue out of five. Expand `TASK-3322`, then check **PR** for approvals. In **Agents**, expand the running Codex session to watch activity change every three seconds. **Refresh** completes a sample issue.
+2. **Long list** exercises scrolling and long titles. Try **Empty**, **Loading**, **Network error** and **No connections** for the other states.
+3. **Events** adds notifications and ready sessions. Choose **Island** in Overview, then hover, open the panel and click the bell. Check the unread count, archive ready sessions, undo the action and clear history.
+4. In **Settings → Agents**, click beside **Track agents** and then on the switch. Expand **Statuses**, **Sources** and **Details** near the bottom. Check that the opened section scrolls into view and a second click closes it.
+
+Use fictional input only. Preview data, language, indicator choices, filters, read marks and connections stay in memory. The app simulates discovery, sign-in and updates. It never launches the Rust engine, reads real chats, opens external links or posts desktop notifications. Use the production checks below for engine behavior.
+
+The [SwiftPM manifest](../macOS/Package.swift) selects preview targets only with `SPRINT_MOCKS=1` and both `CI` and `GITHUB_ACTIONS` unset. Mock sources also require a debug build. Normal debug and release builds exclude the entire `Mocks` folder.
+
+### Preview tests
+
+Run preview tests separately. Set `SPRINT_PREVIEW_DIR` in a graphical session to include interaction tests and capture the test windows in light and dark themes. Omit the variable to skip the graphical checks.
+
+```sh
+SPRINT_MOCKS=1 SPRINT_PREVIEW_DIR="$PWD/captures/preview" \
+  swift test --package-path macOS --scratch-path macOS/.build/preview
+```
+
+The island test normally uses an offscreen display fixture. Add `SPRINT_CHECK_SCREEN_EDGE=1` to the command to briefly show the test island and panel at the top edge of the primary display. Captures still include only test windows.
+
+See [RyokuDesign](../RyokuDesign/README.md) for the controls, motion settings and standalone gallery.
+
+### Record the guide
+
+Run this in a graphical macOS session from the repository root. Install the WebP command-line tools once with `brew install webp`.
+
+```sh
+python3 -B macOS/Scripts/documentation_media.py
+```
+
+The [script](../macOS/Scripts/documentation_media.py) runs a [preview test](../macOS/Tests/PreviewTests/DocumentationTests.swift) with English sample data. ScreenCaptureKit records only the test process's own window. The desktop backdrop and camera cutout are fixtures. The recordings exclude the cursor, microphone and system audio.
+
+The script replaces the five stills and three looping WebP recordings in [docs/media](media/) and removes the temporary PNG frames. Check the [panel](media/panel.webp), [island](media/island.webp) and [settings](media/settings.webp) for readable labels and smooth transitions before committing. For the full motion, record with Reduce Motion off.
 
 ## Build and run
 
-Use Xcode with the macOS 26 SDK or later, Swift 6.2+, Rust 1.89+ with Cargo, and Python 3.9+. Run commands from the repository root. Set `RUSTUP_TOOLCHAIN` for the build if you have multiple Rust toolchains.
+Use Apple Silicon, Xcode with the macOS 26 SDK or later, Swift 6.2+, Rust 1.89+ with Cargo and Python 3.9+. Run commands from the repository root. Set `RUSTUP_TOOLCHAIN` if you have multiple Rust toolchains. Keep `SPRINT_MOCKS` unset for a production build.
 
-A local build has update checks disabled unless you export `SPRINT_UPDATE_KEY`. To opt in, use the base64-encoded public Ed25519 key from a trusted copy of Sprint.app. For example, if you installed Sprint under your home directory, run the following first.
+A local build skips update checks unless you supply `SPRINT_UPDATE_KEY`. To opt in, extract the base64-encoded public Ed25519 key from a trusted copy of Sprint.app before building. Adjust the path if necessary.
 
 ```sh
 set -e
@@ -23,31 +182,40 @@ test -n "$SPRINT_UPDATE_KEY"
 export SPRINT_UPDATE_KEY
 ```
 
+Quit any running production copy first. A local production build uses the same Keychain profile and settings as an installed release. The sample version is newer than the installer test fixture (`0.0.0`). The [build script](../macOS/Scripts/build.sh) bundles the app, installer and Rust engine, signs them ad hoc and audits the ZIP.
+
 ```sh
 set -e
-macOS/Scripts/build.sh 0.8.0
-archive=macOS/dist/Sprint-0.8.0-arm64.zip
-python3 -B macOS/Scripts/privacy.py "$archive" 0.8.0
-destination=$(mktemp -d macOS/dist/preview.XXXXXX)
+version=0.0.1
+macOS/Scripts/build.sh "$version"
+archive="macOS/dist/Sprint-$version-arm64.zip"
+destination=$(mktemp -d macOS/dist/local.XXXXXX)
 ditto -x -k "$archive" "$destination"
 codesign --verify --deep --strict "$destination/Sprint.app"
 open "$destination/Sprint.app"
 ```
 
-Always extract into an empty directory to avoid mixing builds. To install the app permanently, follow the steps above.
+Always extract into an empty directory to avoid mixing builds. To keep this copy, move it to a writable app directory after quitting.
 
-## Data and controls
+### Engine transport
 
-- See [panel controls and settings](../README.md#controls) for features shared with Linux. The Mac also has an Updates page.
-- When launched from Finder, Sprint adds common Homebrew and user CLI directories to `PATH`. Terminal runs session resume commands. macOS may ask for permission to automate Terminal. Codex and OpenCode links require their desktop clients. Sprint looks for the Agent Routes CLI in the installed application or on `PATH`.
-- Sprint reads session databases locally. For an inactive SQLite database in WAL mode with no log or shared memory files, it may retry a read-only query after checking that the database has stayed unchanged. A running client alone gives no evidence that an agent is working.
-- Keychain stores the connection profile as `sprintctl / connections-v1`. If access fails, open Connections, unlock Keychain and refresh. A new ad hoc build may prompt again. Verify the destination before importing MCP settings. Jenkins MCP requires separate consent to run the command and a job URL from `getJobs` to verify the server. If verification fails, the Bitbucket status remains available. A direct Jenkins connection accepts a username and token.
-- Settings, tab selection and session marks live in `~/Library/Application Support/sprintctl/ui.json`. Desktop notifications are disabled by default. Enabling them can expose titles and statuses in Notification Center.
-- The native application owns one `sprintctl watch` process. Connection requests use `connections` followed by one line of JSON. The `id` and `op` fields identify the request and operation. Supported operations are `list`, `find`, `select`, `import`, `discard`, `save`, `verify`, `remove`, `forget` and `health`. An import selection is valid once, for the chosen address, for 90 seconds. The `setup.sock` socket can only request the settings window. Never log the engine streams.
+The Swift app owns one bundled `sprintctl watch` process. The engine takes a per-user lock in `~/Library/Application Support/sprintctl/profiles`. The `setup.sock` datagram socket accepts only a `setup` request to open Connections. The app and engine exchange commands and data over inherited pipes. **Never log either stream.** Requests can contain credentials and snapshots can contain private titles, addresses and links.
+
+Send one UTF-8 command per line on stdin. Read stdout continuously, buffering bytes through each newline before decoding JSON. A read may split a Unicode character or contain several records.
+
+| Record | Handling |
+| --- | --- |
+| Dashboard snapshot | Replace the previous model. Resolve row references within this snapshot. A new `generation` resets profile-specific UI state. |
+| `{"setup":true}` | Open Connections. |
+| `{"connections":{…}}` | Match the numeric `id` to a pending request and check `ok`. ID 0 is used for the updater's health probe. |
+
+The [shared commands](../README.md#reusing-the-engine) include `refresh`, `agents`, `patch` and `quit`. For macOS connection requests, send `connections`, a space and a single JSON object, such as `connections {"id":1,"op":"list"}`. Supported operations are `list`, `find`, `select`, `import`, `discard`, `save`, `verify`, `remove`, `forget` and `health`.
+
+An import selection is single-use, bound to the service, candidate and exact destination, and expires after 90 seconds. See [Engine.swift](../macOS/Sources/Sprint/Engine.swift) and [native.rs](../src/native.rs).
 
 ## Verification
 
-Run the following checks after building the archive.
+Use `archive` and `version` from the build commands above. App launch and restart tests need an active graphical session.
 
 ```sh
 cargo test --locked
@@ -55,21 +223,27 @@ cargo clippy --locked --all-targets -- -D warnings
 swift build --package-path macOS
 swift test --package-path macOS
 python3 -B macOS/Scripts/test_privacy.py
-python3 -B macOS/Scripts/engine_test.py "$archive"
+python3 -B macOS/Scripts/privacy.py "$archive" "$version"
 python3 -B macOS/Scripts/stage_test.py "$archive"
 python3 -B macOS/Scripts/swap_test.py "$archive"
 ```
 
-Application tests require an active macOS session. Use a fresh account for `engine_test.py`. It refuses to run with an existing Sprint connection profile because a temporary home shares the login keychain. It starts the app and bundled engine with agent tracking disabled. The staging test verifies extraction and signatures on the original package. The swap test uses two temporary copies with a test engine to check locking, interrupted downloads and replacements, restart and rollback when the engine stops after its first snapshot.
+The stage test verifies extraction and signatures on the original package. The swap test uses two disposable copies and a test engine. It covers locking, interrupted downloads and replacements, restart and rollback when the engine exits after its first snapshot.
 
-Before the first public release, test on macOS 26 and 27. Cover Finder launch, denying and restoring Keychain access, test connections, imports, notifications, links and session resume for each installed client. Compare results with Linux using the same data. In a private test environment, check two signed releases on a clean Mac without GitHub CLI, rollback, persistence of session marks and three consecutive pushes.
+**Run the bundled engine test only in a fresh macOS account.** A temporary home still shares the login Keychain. The script refuses to run with an existing Sprint profile. It checks connection transport and the single-instance lock, then launches the real app and worker with agent tracking disabled.
+
+```sh
+python3 -B macOS/Scripts/engine_test.py "$archive"
+```
+
+For release testing, cover macOS 26 and 27, Finder launch, denying and restoring Keychain access, connection tests, imports, notifications and session resume for each installed client. Compare results with Linux using the same data. In a private test environment, check two signed releases on a clean Mac without GitHub CLI, rollback, persistence of session marks and three consecutive pushes.
 
 ## Configure publishing
 
-The app, source code and releases share [stslex/ryoku-sprint](https://github.com/stslex/ryoku-sprint). Only the publish job receives a short-lived repository token with `contents: write`. The signing job receives the private update key through its own environment.
+The app, source and releases share [stslex/ryoku-sprint](https://github.com/stslex/ryoku-sprint). Only the publish job receives a short-lived repository token with `contents: write`. The signing job receives the private update key through its own environment.
 
-1. Keep the repository variable `SPRINT_PUBLIC_RELEASES=false` during setup. Restrict the `sprint-sign` and `sprint-release` environments to pushes from the `master` branch. Protect the workflow and release scripts from unreviewed changes.
-2. For a **new channel only**, generate a dedicated Ed25519 pair on a trusted Mac. An existing channel must keep its current key so installed copies can verify releases. Never print the private key in a terminal, chat or CI log. If a key file is required, use a new protected directory outside the checkout and disable overwriting.
+1. Keep the repository variable `SPRINT_PUBLIC_RELEASES=false` during setup. Restrict the `sprint-sign` and `sprint-release` environments to pushes from `master`. Protect the workflow and release scripts from unreviewed changes.
+2. **For a new channel only**, generate a dedicated Ed25519 pair on a trusted Mac. An existing channel must keep its current key so installed copies can verify releases. Never print the private key in a terminal, chat or CI log. If a key file is required, use a new protected directory outside the checkout and disable overwriting.
 
    ```sh
    (umask 077 && set -C && swift /path/to/macOS/Scripts/sign.swift --generate-keypair > sprint.keys)
@@ -81,7 +255,7 @@ The app, source code and releases share [stslex/ryoku-sprint](https://github.com
 
 ### Check the channel without publishing
 
-Maintainers can inspect the publication switch, the signing secret names and the release list using GitHub CLI. These commands leave the repository unchanged. Secret names alone cannot verify the stored key values.
+Maintainers can inspect the publication switch, signing secret names and release list using GitHub CLI. These commands leave the repository unchanged. Secret names alone cannot verify the stored key values.
 
 ```sh
 set -e
@@ -93,10 +267,12 @@ gh release list --repo "$repo"
 
 ## Release and update behavior
 
-The [macOS workflow](../.github/workflows/macos.yml) derives `0.8.N` from its run number. Each eligible push to `master` must pass Linux and macOS checks before signing. Pull requests, other branches and manual runs can only build and test. Publication jobs queue separately. An older build finishing late leaves the newer release marked as latest.
+The [macOS workflow](../.github/workflows/macos.yml) derives `0.8.N` from its run number. Every branch push, pull request and manual run builds and checks the macOS package. Pull requests, manual runs and pushes to `master` also call the [Linux workflow](../.github/workflows/flake.yml). Other branches trigger Linux checks separately. Only an eligible push to `master` that passes both jobs can proceed to signing.
 
-The build remaps local compiler paths and scans the archive before moving it into `macOS/dist`. The signing job checks ZIP bytes, file inventory, paths, metadata, executable strings, license and fixed release text against the private terms. It signs the exact bytes of `manifest.json`, which records version, ZIP filename, architecture, minimum OS and SHA-256. Only the ZIP, manifest and binary `manifest.sig` are uploaded. The publisher checks all three draft asset hashes. Each `macos-v0.8.N` tag points to the tested commit. The publisher verifies that the commit is still on `master`, checks the draft owner and uploaders, and verifies the released assets again.
+1. **Build.** The build remaps compiler paths and scans the archive before moving it into `macOS/dist`. CI runs the Rust and Swift tests, privacy checks and packaged engine, stage and swap tests. The local preview suite and Clippy are separate checks.
+2. **Sign.** The signing job audits ZIP bytes, file inventory, paths, metadata, executable strings, license and fixed release text against the private terms. It signs the exact bytes of `manifest.json`, which records version, ZIP filename, architecture, minimum OS and SHA-256. It binds the approved hashes of the ZIP, manifest and binary `manifest.sig` to the job.
+3. **Publish.** Publication jobs queue separately. The [publisher](../macOS/Scripts/publish.py) verifies the tested commit is still on `master`, checks the draft owner, uploaders and all three asset hashes, and points `macos-v0.8.N` at that commit. It verifies the published assets again. A late older build leaves the newer release marked as latest.
 
-If an upload fails, rerun the publication job with the same artifacts. It can add missing files to the matching draft. A mismatch in existing files, tags or metadata blocks publication. Investigate it in private CI and leave published versions intact.
+If an upload fails, rerun the publication job with the same artifacts. CI retains artifacts for three days. A matching draft can receive missing files. A mismatch in existing files, tags or metadata blocks publication. Investigate privately and leave published versions intact.
 
-Sprint checks stable releases at launch, every six hours and on demand. It selects the newest compatible signed version. The ZIP downloads only after confirmation. The installer checks the digest, version, architecture, bundle identifier and signatures. It waits for the previous engine and app to exit, then swaps the applications. A successful restart requires a valid snapshot, an accessible profile and a separate response from the live engine. On failure it restores the prior copy and skips the failed version. After an interruption, leave the hidden `.sprint-update-…` directory beside the app until the next launch. It may contain the backup.
+**On the Mac**, Sprint selects the newest compatible stable release with a valid signed manifest. After confirmation, the installer checks the downloaded ZIP's digest, version, architecture, bundle identifier and signatures. The app shuts down its engine and exits before the installer swaps bundles. A successful restart requires a valid snapshot, an accessible profile and a separate response from the live engine. If the new app fails to start correctly, the installer attempts to restore the previous copy. Sprint skips the rejected version and waits for a newer release.
