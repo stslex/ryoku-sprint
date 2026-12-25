@@ -55,30 +55,37 @@ extension PanelPreviewTests {
         let route = SettingsRoute()
         store.language = .english
         store.start()
-        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.ignoresMouseEvents = true
-        window.hasShadow = false
-        window.animationBehavior = .none
         defer {
-            window.close()
             store.engine.quit()
             store.language = .system
         }
-        let edge = try XCTUnwrap(NSScreen.screens.map(\.frame).min { $0.minY < $1.minY })
-        @MainActor func present<Content: View>(_ view: Content, width: CGFloat, height: CGFloat) {
+        let edge = try XCTUnwrap(
+            NSScreen.screens.first { $0.backingScaleFactor == 2 }, "The guide requires a Retina display."
+        ).frame
+        @MainActor func present<Content: View>(_ view: Content, width: CGFloat, height: CGFloat) -> NSWindow {
+            // Each size gets a fresh surface so capture never scales an earlier frame.
+            let frame = CGRect(
+                x: edge.minX + 8 - width, y: edge.minY + 8 - height, width: width, height: height)
+            let window = NSWindow(
+                contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.ignoresMouseEvents = true
+            window.hasShadow = false
+            window.animationBehavior = .none
+            window.appearance = NSAppearance(named: .darkAqua)
             let host = NSHostingController(rootView: view.frame(width: width, height: height))
             host.sizingOptions = []
             window.contentViewController = host
-            window.setContentSize(CGSize(width: width, height: height))
-            window.setFrameOrigin(CGPoint(x: edge.minX + 8 - width, y: edge.minY + 8 - height))
+            window.setFrame(frame, display: true)
             window.orderBack(nil)
+            XCTAssertEqual(window.backingScaleFactor, 2)
             host.view.layoutSubtreeIfNeeded()
+            return window
         }
         func pause(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
         let context = CIContext(options: [.cacheIntermediates: false])
         let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        @MainActor func still(_ name: String) async throws {
+        @MainActor func still(_ name: String, _ window: NSWindow) async throws {
             try await pause(650)
             let capture = try await snapshot(window)
             let image = try XCTUnwrap(capture.cgImage)
@@ -86,7 +93,9 @@ extension PanelPreviewTests {
                 of: CIImage(cgImage: image), to: output.appendingPathComponent(name + ".png"),
                 format: .RGBA8, colorSpace: srgb)
         }
-        @MainActor func record(_ name: String, actions: () async throws -> Void) async throws {
+        @MainActor func record(_ name: String, _ window: NSWindow, actions: () async throws -> Void)
+            async throws
+        {
             let directory = output.appendingPathComponent(name, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try await pause(650)
@@ -98,10 +107,11 @@ extension PanelPreviewTests {
             try await recorder.stop()
         }
 
-        window.appearance = NSAppearance(named: .darkAqua)
-        present(DemoDesktop(store: store, stage: stage, updates: updates), width: 520, height: 646)
-        try await still("panel")
-        try await record("panel") {
+        let panel = present(
+            DemoDesktop(store: store, stage: stage, updates: updates), width: 520, height: 646)
+        defer { panel.close() }
+        try await still("panel", panel)
+        try await record("panel", panel) {
             try await pause(1000)
             store.toggle(try XCTUnwrap(store.dashboard.tasks.first).key)
             try await pause(1700)
@@ -122,7 +132,25 @@ extension PanelPreviewTests {
         }
 
         store.engine.show(.normal, reset: true)
-        try await record("progress") {
+        store.views = Array(repeating: TabState(), count: 4)
+        store.choose(1)
+        store.toggle(try XCTUnwrap(store.dashboard.pulls.first).key)
+        for dark in [true, false] {
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await still(dark ? "review-dark" : "review-light", panel)
+        }
+        store.choose(2)
+        let session = try XCTUnwrap(store.dashboard.agents.first { $0.str("state") == "running" })
+        store.toggle(session.key)
+        store.command("agents")
+        for dark in [false, true] {
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await still(dark ? "session-dark" : "session-light", panel)
+        }
+
+        store.views = Array(repeating: TabState(), count: 4)
+        store.engine.show(.normal, reset: true)
+        try await record("progress", panel) {
             try await pause(500)
             for done in 2...3 {
                 store.command("refresh")
@@ -135,7 +163,7 @@ extension PanelPreviewTests {
         store.engine.show(.event, reset: true)
         store.views = Array(repeating: TabState(), count: 4)
         store.indicatorMode = .island
-        try await record("island") {
+        try await record("island", panel) {
             try await pause(800)
             withAnimation(.timingCurve(0.24, 0.86, 0.26, 1, duration: 0.26)) { stage.hover = true }
             try await pause(1750)
@@ -149,26 +177,41 @@ extension PanelPreviewTests {
             try await pause(400)
         }
 
+        // Frame the expanded island without the empty desktop below it.
+        stage.hover = true
+        let island = DemoDesktop(store: store, stage: stage, updates: updates)
+            .frame(width: 520, height: 646)
+            .frame(width: 520, height: 180, alignment: .top).clipped()
+        panel.orderOut(nil)
+        let strip = present(island, width: 520, height: 180)
+        defer { strip.close() }
+        try await still("island-expanded", strip)
+        strip.orderOut(nil)
+        stage.hover = false
+
         store.clearHistory()
         store.notices = []
+        store.indicatorMode = .island
         store.engine.show(.normal, reset: true)
         // Show a partially completed sprint in both appearance stills.
         store.engine.board.finishRefresh()
         store.engine.board.finishRefresh()
         store.dashboard = Dashboard(store.engine.board.snapshot())
         XCTAssertEqual(store.dashboard.progress?.counts, "3/5")
-        present(PreferencesView(store: store, route: route, updates: updates), width: 800, height: 650)
+        let window = present(
+            PreferencesView(store: store, route: route, updates: updates), width: 800, height: 780)
+        defer { window.close() }
         for dark in [true, false] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             for page in [SectionID.overview, .agents] {
                 route.page = page
-                try await still(page.rawValue + (dark ? "-dark" : "-light"))
+                try await still(page.rawValue + (dark ? "-dark" : "-light"), window)
             }
         }
         store.engine.show(.normal, reset: true)
         route.page = .overview
         store.indicatorMode = .menu
-        try await record("settings") {
+        try await record("settings", window) {
             try await pause(500)
             store.command("refresh")
             try await pause(1500)

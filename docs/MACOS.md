@@ -110,7 +110,7 @@ The **Preview** rows on the following pages use fictional data. Changing a setti
 <details>
 <summary>Watch indicator selection, approval targets and agent activity</summary>
 
-<img src="media/settings.webp" width="800" alt="Selecting Island, setting a fixed approval target and opening the activity details for TASK-3352">
+<img src="media/settings.webp" width="800" alt="Selecting Island, setting a fixed approval target and showing more sessions in the Agents preview">
 
 </details>
 
@@ -161,7 +161,7 @@ See [RyokuDesign](../RyokuDesign/README.md) for the controls, motion settings an
 
 ### Record the guide
 
-Run this in a graphical macOS session from the repository root. Install the WebP command-line tools once with `brew install webp`.
+Use a Mac with a 2× Retina display and a graphical login. Turn off Reduce Motion for the full transitions. Install the WebP command-line tools once with `brew install webp`, then run this from the repository root.
 
 ```sh
 python3 -B macOS/Scripts/documentation_media.py
@@ -169,7 +169,9 @@ python3 -B macOS/Scripts/documentation_media.py
 
 The [script](../macOS/Scripts/documentation_media.py) runs a [preview test](../macOS/Tests/PreviewTests/DocumentationTests.swift) with English sample data. ScreenCaptureKit records only the test process's own window. The desktop backdrop and camera cutout are fixtures. The recordings exclude the cursor, microphone and system audio.
 
-The script replaces the five stills and four looping WebP recordings in [docs/media](media/) and removes the temporary PNG frames. Check the [panel](media/panel.webp), [progress ring](media/progress.webp), [island](media/island.webp) and [settings](media/settings.webp) for readable labels and smooth transitions before committing. For the full motion, record with Reduce Motion off.
+The script captures native 2× frames at up to 60 fps. It saves ten lossless WebP screenshots, four animated WebP files and a [silent H.264 demo](media/Sprint.mp4) in [docs/media](media/). The [MP4 exporter](../macOS/Scripts/documentation_movie.swift) reads the original frames and their timestamps. The temporary PNGs are removed after export.
+
+Before committing, open the [README gallery](../README.md#screenshots) in light and dark mode. Check text and transitions in the [panel](media/panel.webp), [progress ring](media/progress.webp), [island](media/island.webp) and [settings](media/settings.webp).
 
 ## Build and run
 

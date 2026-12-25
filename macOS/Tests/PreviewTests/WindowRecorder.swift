@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import ScreenCaptureKit
+import os
 
 /// Records one synthetic preview window. The caller owns its lifetime and output directory.
 @MainActor final class WindowRecorder {
@@ -21,9 +22,11 @@ import ScreenCaptureKit
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let config = SCStreamConfiguration()
-        config.width = Int((window.frame.width * 1.5).rounded())
-        config.height = Int((window.frame.height * 1.5).rounded())
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
+        // Match the native Retina backing surface. Fractional capture softens fine type.
+        config.width = Int(window.frame.width * 2)
+        config.height = Int(window.frame.height * 2)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        config.queueDepth = 5
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.colorSpaceName = CGColorSpace.sRGB
         config.ignoreShadowsSingleWindow = true
@@ -59,29 +62,32 @@ import ScreenCaptureKit
     deinit { stream?.stopCapture(completionHandler: nil) }
 }
 
-/// All writes run on the sample queue. Only the timestamps survive each callback.
+/// Keep sample times ordered, but compress up to four frames concurrently so PNG
+/// encoding does not block the next display refresh or retain an unbounded queue.
 private final class WindowFrames: NSObject, SCStreamOutput, SCStreamDelegate {
     let queue = DispatchQueue(label: "SprintPreview.WindowFrames", qos: .userInitiated)
     private let directory: URL
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var timestamps: [Int64] = []
-    private var failure: Error?
+    private let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+    private let slots = DispatchSemaphore(value: 4)
+    private let writes = DispatchGroup()
 
     init(directory: URL) { self.directory = directory }
 
     func hasImage() throws -> Bool {
-        if let failure { throw failure }
+        if let error = failure.withLock({ $0 }) { throw error }
         return !timestamps.isEmpty
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.failure = error }
+        failure.withLock { $0 = error }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType)
     {
-        guard failure == nil, type == .screen, sample.isValid,
+        guard failure.withLock({ $0 == nil }), type == .screen, sample.isValid,
             let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]],
             let raw = info.first?[.status] as? Int, let status = SCFrameStatus(rawValue: raw),
@@ -93,19 +99,22 @@ private final class WindowFrames: NSObject, SCStreamOutput, SCStreamDelegate {
         guard time.isNumeric else { return }
         let ms = time.convertScale(1000, method: .roundHalfAwayFromZero).value
         if let last = timestamps.last, ms <= last { return }
-        do {
-            try autoreleasepool {
-                let file = directory.appendingPathComponent(name(timestamps.count))
+        slots.wait()
+        let image = CIImage(cvPixelBuffer: pixels)
+        let file = directory.appendingPathComponent(name(timestamps.count))
+        timestamps.append(ms)
+        DispatchQueue.global(qos: .userInitiated).async(group: writes) { [self] in
+            defer { slots.signal() }
+            do {
                 try context.writePNGRepresentation(
-                    of: CIImage(cvPixelBuffer: pixels), to: file,
-                    format: .RGBA8, colorSpace: colorSpace)
-                timestamps.append(ms)
-            }
-        } catch { failure = error }
+                    of: image, to: file, format: .RGBA8, colorSpace: colorSpace)
+            } catch { failure.withLock { $0 = error } }
+        }
     }
 
     func finish(at end: CMTime) throws {
-        if let failure { throw failure }
+        writes.wait()
+        if let error = failure.withLock({ $0 }) { throw error }
         // Idle and dropped samples extend the preceding frame, including the final hold.
         let times = timestamps + [end.convertScale(1000, method: .roundHalfAwayFromZero).value]
         let manifest = timestamps.indices.map { i in

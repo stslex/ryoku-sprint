@@ -10,7 +10,7 @@
 
 Sprint brings Jira issues, Bitbucket pull requests, build results and local coding agents into one panel on **macOS** and **Linux**. Open it to see which builds failed and which agents need a reply. Agent tracking works without any service accounts.
 
-[Install on macOS](docs/MACOS.md#install) · [Install on Linux](#install) · [Connect services](#connect) · [Panel controls](#controls) · [Agents](#agents) · [Development](#ci) · [Troubleshooting](#help)
+[Install on macOS](docs/MACOS.md#install) · [Install on Linux](#install) · [Screenshots](#screenshots) · [Connect services](#connect) · [Panel controls](#controls) · [Agents](#agents) · [Development](#ci) · [Troubleshooting](#help)
 
 <p align="center">
   <picture>
@@ -19,7 +19,11 @@ Sprint brings Jira issues, Bitbucket pull requests, build results and local codi
   </picture>
 </p>
 
-In this macOS recording, the build for `TASK-3322` failed and an agent needs a reply. Sprint links both to the same Jira key and counts the issue once under **Needs attention**. An issue waiting on the team stays gray. All examples use fictional data.
+<p align="center">
+  <a href="https://github.com/stslex/ryoku-sprint/raw/refs/heads/master/docs/media/Sprint.mp4">Download the macOS demo in full resolution</a> · MP4 · 1040 × 1292 · 10 seconds
+</p>
+
+The build for `TASK-3322` failed and an agent needs a reply. Sprint links both to the same Jira issue and counts it once under **Needs attention**. The demo and screenshots use fictional data.
 
 ## Get started
 
@@ -28,22 +32,34 @@ In this macOS recording, the build for `TASK-3322` failed and an agent needs a r
 | macOS 26+ · Apple Silicon | Download the arm64 ZIP from [Releases](https://github.com/stslex/ryoku-sprint/releases). [Verify the first download](docs/MACOS.md#install) before opening it. | Click the menu bar counters. In **Settings → Overview**, choose **Island** to see counters around the camera cutout. |
 | Linux · Ryoku Orpheus or QS Bar | [Install with Nix or Home Manager](#install). | Click the Sprint widget in the top bar. |
 
-On macOS, hover over the island to see quota, active sessions and unread events. Click to open the full panel. [Choose your counters and language](docs/MACOS.md#indicator) or [try Sprint Preview without accounts](docs/MACOS.md#preview).
+## Screenshots
+
+On macOS, expand a **pull request** to see its approval count, open review tasks and the latest build. Expand an **agent** to see what it’s working on, how much context it has used and which Jira issue it belongs to.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/review-dark.webp">
+    <img src="docs/media/review-light.webp" width="394" alt="PR 124 with one of two approvals, a failed build, two open review tasks and a link to TASK-3322">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/session-dark.webp">
+    <img src="docs/media/session-light.webp" width="394" alt="Codex working on TASK-3308 with its current step, token count, elapsed time and context usage">
+  </picture>
+</p>
+
+Hover over the **Island** to check quota, active sessions and unread events. Click to open the full panel.
+
+<p align="center">
+  <img src="docs/media/island-expanded.webp" width="520" alt="Expanded Island showing 72% Codex quota remaining, two active sessions and three events including a failed build">
+</p>
+
+[Choose your counters and language](#controls) · [Agent settings](#agents) · [Try Sprint Preview without accounts](docs/MACOS.md#preview)
 
 <details>
 <summary>Watch the island expand and return to the menu bar · 5 seconds</summary>
 
 <p align="center">
   <img src="docs/media/island.webp" width="520" alt="The island expands on hover to show quota, sessions and notifications, opens the panel and closes again">
-</p>
-
-</details>
-
-<details>
-<summary>Watch a settings walkthrough · 10 seconds</summary>
-
-<p align="center">
-  <img src="docs/media/settings.webp" width="800" alt="Updating the sprint ring, switching to Island, choosing a fixed approval target and opening an agent's activity preview">
 </p>
 
 </details>
@@ -164,6 +180,22 @@ The Sprint icon in the panel header doubles as a progress indicator. [Watch the 
 
 On macOS, **Settings → Overview** lets you choose [Menu bar or Island](docs/MACOS.md#indicator) and the interface language (System, Русский or English). Drag tabs in **Settings → Appearance** and counters in **Settings → Menu bar** to change their order. Buttons have accessible names. Settings take effect immediately. **Reset section** affects only the current page and can be undone.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/overview-dark.webp">
+    <img src="docs/media/overview-light.webp" width="800" alt="Overview in Sprint for macOS with 3 of 5 issues done, previews of Menu bar and Island, language selection and service status">
+  </picture>
+</p>
+
+<details>
+<summary>Watch the settings walkthrough · 10 seconds</summary>
+
+<p align="center">
+  <img src="docs/media/settings.webp" width="800" alt="Refreshing the sprint, switching to Island, setting a fixed approval target and showing more sessions in the Agents preview">
+</p>
+
+</details>
+
 | Section | Options |
 | --- | --- |
 | Overview | Preview the bar, check services, set the refresh interval and jump to agents |
@@ -194,6 +226,13 @@ Enable tab restoration to remember the last tab between visits. Switching tabs p
 ### Agents and local archive
 
 The tab badge counts all visible primary sessions. The active count includes primary sessions that are working or waiting for a reply. Sprint skips Codex maintenance checks and combines duplicate Antigravity conversations by ID.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/agents-dark.webp">
+    <img src="docs/media/agents-light.webp" width="800" alt="Agent settings with a session preview, usage limits and controls for which sessions appear in the panel">
+  </picture>
+</p>
 
 Enable **Nested sessions** to show child sessions as a separate group. **Orchestration workers** controls MCP subagents and stays off if you previously hid Agent Routes. Sprint uses parent IDs and local metadata from `agent-routes bar --details`. Filter each worker by its own client. Details include the route and a link to the orchestration when available. Workers do not affect counters or trigger notifications. Running clients with no session data appear under **Processes without a session**.
 
